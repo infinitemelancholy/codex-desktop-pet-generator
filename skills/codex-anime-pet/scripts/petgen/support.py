@@ -197,6 +197,8 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
     previous frame's root-normal/control vector with the same control order.
     floor_tolerance can be stricter than the registered anchor gap tolerance
     when composing with a strict ground barrier; it defaults to tolerance.
+    Optional groundContactEnvelopes register integer mesh vertex IDs and a
+    finite nonnegative target for the minimum ground distance in each domain.
     """
     floor_tolerance = tolerance if floor_tolerance is None else float(floor_tolerance)
     if not np.isfinite(floor_tolerance) or floor_tolerance <= 0.:
@@ -274,10 +276,22 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
     if not len(floor_ids):
         raise ValueError('Body floor domain requires actual mesh owners')
     deferred_ids = np.setdiff1d(np.arange(len(mesh['positions'])), floor_ids)
+    envelopes = []
+    for contact in specification.get('groundContactEnvelopes', []):
+        vertices = np.asarray(contact['vertexIds'])
+        if (vertices.ndim != 1 or vertices.dtype.kind not in 'iu' or not len(vertices)
+                or vertices.min() < 0 or vertices.max() >= len(mesh['positions'])):
+            raise ValueError('Ground contact envelope requires nonempty integer source vertex IDs in the mesh')
+        target = float(contact.get('targetGroundDistance', 0.))
+        if not np.isfinite(target) or target < 0.:
+            raise ValueError('Ground contact envelope target must be finite and nonnegative')
+        envelopes.append((contact['anchorId'], vertices.astype(np.intp, copy=False), target))
     solve_regions = {name: np.intersect1d(ids, floor_ids) for name, ids in regions.items()}
     solve_regions = {name: ids for name, ids in solve_regions.items() if len(ids)}
     anchor_ids = np.concatenate([item[1] for item in support]) if support else np.empty(0, int)
     solve_vertex_ids = np.union1d(floor_ids, anchor_ids)
+    if envelopes:
+        solve_vertex_ids = np.union1d(solve_vertex_ids, np.concatenate([item[1] for item in envelopes]))
     lower = np.array([specification.get('rootNormalLimits', [-200., 200.])[0]]+[c[2][0] for c in controls])
     upper = np.array([specification.get('rootNormalLimits', [-200., 200.])[1]]+[c[2][1] for c in controls])
     value = np.zeros(len(controls)+1) if initial_parameters is None else np.asarray(initial_parameters, float).copy()
@@ -338,7 +352,8 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
         # support equalities cannot be hidden by lifting the root alone.
         region_worst = np.array([min(0., float(signed[ids].min())) for ids in solve_regions.values()])
         targets = np.array([item[3] for item in support])
-        anchor_error = gaps-targets
+        envelope_error = np.array([float(signed[ids].min())-target for _, ids, target in envelopes])
+        anchor_error = np.r_[gaps-targets, envelope_error]
         anchor_error = np.sign(anchor_error)*np.maximum(np.abs(anchor_error)-anchor_band, 0.)
         residual = np.r_[anchor_error*2., region_worst*2., min(0., float(signed[floor_ids].min()))*2., np.minimum(separation_gaps(current), 0.)*2., np.minimum(collision_feature_gaps(parameters), 0.)*2.]
         return float(residual@residual), current, signed, gaps
@@ -347,7 +362,8 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
     cost, current, signed, gaps = merit(value)
     for iteration in range(max_iterations):
         penetration = max(0., -float(signed[floor_ids].min()))
-        if len(gaps) and np.max(np.abs(gaps-np.array([item[3] for item in support]))) <= tolerance and penetration <= floor_tolerance and np.all(separation_gaps(current) >= -tolerance) and np.all(collision_feature_gaps(value) >= -tolerance) and not unresolved:
+        envelope_error = np.array([float(signed[ids].min())-target for _, ids, target in envelopes])
+        if len(gaps) and np.max(np.abs(gaps-np.array([item[3] for item in support]))) <= tolerance and np.all(np.abs(envelope_error) <= tolerance) and penetration <= floor_tolerance and np.all(separation_gaps(current) >= -tolerance) and np.all(collision_feature_gaps(value) >= -tolerance) and not unresolved:
             break
         selected = []
         for ids in solve_regions.values():
@@ -362,7 +378,8 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
             selected = np.unique(np.asarray(selected, int))
         else:
             selected = np.asarray(selected, int)
-        ids = np.r_[anchor_ids, selected]
+        contact_vertices = np.array([vertices[np.argmin(signed[vertices])] for _, vertices, _ in envelopes], int)
+        ids = np.r_[anchor_ids, contact_vertices, selected]
         def residual(parameters, *, raw=False):
             current_pose = pose(parameters, ids)
             vertices = current_pose[4]
@@ -372,18 +389,22 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
                 error = float((np.sum(vertices[offset:offset+3]*bary[:,None],axis=0)-point)@up)-target
                 result.append(error)
                 offset += 3
+            for _, _, target in envelopes:
+                result.append(float((vertices[offset]-point)@up)-target)
+                offset += 1
             result.extend(((vertices[offset:]-point)@up).tolist())
             result.extend(separation_gaps(current_pose).tolist())
             result.extend(collision_feature_gaps(parameters).tolist())
             result = np.asarray(result)
             if raw:
                 return result
-            count = len(support)
+            count = len(support)+len(envelopes)
             result[:count] = np.sign(result[:count])*np.maximum(np.abs(result[:count])-anchor_band, 0.)
             result[count:] = np.minimum(result[count:], 0.)
             return result*2.
         raw0 = residual(value, raw=True)
-        active_constraints = np.r_[np.abs(raw0[:len(support)]) > anchor_band, raw0[len(support):] < 0.]
+        equality_count = len(support)+len(envelopes)
+        active_constraints = np.r_[np.abs(raw0[:equality_count]) > anchor_band, raw0[equality_count:] < 0.]
         residual0 = residual(value)
         jacobian = np.empty((len(residual0), len(value)))
         for column in range(len(value)):
@@ -468,18 +489,43 @@ def solve_body_support(mesh, rig, local_rotations, root_translation, requests, s
         worstVertex=int(ids[np.argmin(signed[ids])])) for name, ids in regions.items()}
     separation_distances = separation_gaps(current)
     feature_distances = collision_feature_gaps(value)
-    passed = bool(len(support) and not unresolved and np.max(np.abs(gaps-np.array([item[3] for item in support]))) <= tolerance and signed[floor_ids].min() >= -floor_tolerance and np.all(separation_distances >= -tolerance) and np.all(feature_distances >= -tolerance))
+    envelope_report = []
+    for name, ids, target in envelopes:
+        distances = signed[ids]
+        vertex = ids[np.argmin(distances)]
+        gap = float(signed[vertex])
+        path_residual = gap-target
+        contact = (target <= tolerance and -floor_tolerance <= gap <= tolerance
+                   and abs(path_residual) <= tolerance)
+        envelope_report.append(dict(
+            anchorId=name, state='rolling-source-envelope', signedGroundGap=gap,
+            targetGroundDistance=target, pathResidual=path_residual,
+            registeredVertex=int(vertex), sourceRest=mesh['positions'][vertex].tolist(),
+            worldPosition=vertices[vertex].tolist(),
+            contactVertexIds=ids[(distances >= -floor_tolerance) & (distances <= tolerance)].tolist(),
+            penetratingVertexIds=ids[distances < -floor_tolerance].tolist(),
+            isSupportContact=contact, fixedRegisteredDomain=True))
+    anchors_passed = bool(len(support) and not unresolved and np.max(np.abs(gaps-np.array([item[3] for item in support]))) <= tolerance)
+    floor_passed = bool(signed[floor_ids].min() >= -floor_tolerance)
+    separation_passed = bool(np.all(separation_distances >= -tolerance))
+    features_passed = bool(np.all(feature_distances >= -tolerance))
+    envelopes_passed = all(abs(item['pathResidual']) <= tolerance for item in envelope_report)
+    passed = anchors_passed and floor_passed and separation_passed and features_passed and envelopes_passed
     return dict(local_rotations=local, root_translation=root, joint_positions=positions,
         joint_rotations=rotations, positions=vertices, evidence=dict(
-            bodySupportPassed=passed and all(item[3] <= tolerance for item in support),
+            bodySupportPassed=passed and all(item[3] <= tolerance for item in support)
+            and all(item['isSupportContact'] for item in envelope_report),
             bodySupportPathPassed=passed, anchorTolerance=float(tolerance), rigidFloorTolerance=float(floor_tolerance), solverAnchorBand=float(anchor_band), bodySupportScope='registered anchors and explicit rigid floor owners',
+            registeredAnchorPathPassed=anchors_passed, rigidFloorPassed=floor_passed,
+            jointSeparationsPassed=separation_passed, collisionFeatureConstraintsPassed=features_passed,
+            groundContactEnvelopesPassed=envelopes_passed,
             floorOwners=[int(owner) for owner in floor_owners], rigidFloorVertexCount=int(len(floor_ids)),
             deferredGroundOwners=[int(owner) for owner in np.unique(mesh['vertex_owners'][deferred_ids])],
             deferredCollisionPassed=False if len(deferred_ids) else None,
             rigidBodyMaximumGroundPenetration=max(0., -float(signed[floor_ids].min())),
             fullMeshGroundPassed=bool(signed.min() >= -tolerance), unresolvedRequests=unresolved,
             anchors=[dict(anchorId=anchor[0], state=anchor[4], signedGroundGap=float(gap),
-                          targetGroundDistance=anchor[3], pathResidual=float(gap-anchor[3])) for anchor, gap in zip(support,gaps)],
+                          targetGroundDistance=anchor[3], pathResidual=float(gap-anchor[3])) for anchor, gap in zip(support,gaps)]+envelope_report,
             regions=region_report, maximumGroundPenetration=max(0.,-float(signed.min())),
             jointSeparations=[dict(left=names[left], right=names[right], minimumDistance=minimum, signedMargin=float(gap)) for (left, right, _, _, minimum), gap in zip(separations, separation_distances)],
             collisionFeatureConstraints=[dict(vertices=item['vertices'], edgeT=item['edgeT'], minimumDistance=item['minimumDistance'], signedMargin=float(gap)) for item, gap in zip(features, feature_distances)],
