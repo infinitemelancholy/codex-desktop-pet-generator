@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex 动漫桌宠制作"
+  short_description: "从几张角色图制作、预览并安装 Codex 动漫桌宠，支持多服装、多角色与局部重做"
+  default_prompt: "使用 $codex-anime-pet 从这些角色图和可选动作参考制作 Codex 桌宠，先让我选择 Q版2.5D 或保留原比例。"

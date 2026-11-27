@@ -1,0 +1,42 @@
+name: Windows generator checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install pytest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python skills/codex-anime-pet/scripts/setup_models.py --core
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          "PYTHONPATH=$env:LOCALAPPDATA/CodexPetGenerator/deps" >> $env:GITHUB_ENV
+      - name: Run Python checks
+        run: python -m pytest tests -q
+      - name: Run player checks
+        run: node --test tests/*.cjs
+      - name: Build and render the public sample
+        shell: pwsh
+        run: python examples/quickstart/run.py --output "$env:RUNNER_TEMP/pet-sample"

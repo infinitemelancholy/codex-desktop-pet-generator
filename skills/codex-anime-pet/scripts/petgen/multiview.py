@@ -1,0 +1,260 @@
+"""Bind explicit imported views to a closed silhouette candidate and fixed atlas."""
+import json
+
+import numpy as np
+from PIL import Image
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
+from scipy.spatial import cKDTree
+
+from .project import sha256
+from .surfaces import _frontmost_triangle_depth, build_visual_hull
+from .windows_paths import native, read_text, resolve
+
+
+def _visible_source_samples(projected_triangles, image, points):
+    shape = points.shape[:-1]
+    xy = points[..., :2].reshape(-1, 2)
+    pixel = np.floor(xy + .5).astype(np.intp)
+    height, width = image.shape[:2]
+    inside = ((pixel[:, 0] >= 0) & (pixel[:, 0] < width)
+              & (pixel[:, 1] >= 0) & (pixel[:, 1] < height))
+    rgba = np.zeros((len(pixel), 4), np.uint8)
+    rgba[inside] = image[pixel[inside, 1], pixel[inside, 0]]
+    candidates = np.flatnonzero(rgba[:, 3] > 0)
+    depth = _frontmost_triangle_depth(projected_triangles, xy[candidates])
+    visible = np.zeros(len(pixel), bool)
+    visible[candidates] = (np.isfinite(depth)
+                           & (points[..., 2].ravel()[candidates] >= depth - 1e-6))
+    return rgba.reshape((*shape, 4)), visible.reshape(shape)
+
+
+def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
+    """Sample visible source paint on the exposed parts of otherwise unknown faces."""
+    missing = np.flatnonzero(~hull['known_faces'])
+    recovered = np.zeros(len(hull['triangles']), bool)
+    if not missing.size:
+        return atlas, uv, recovered, {}, 0
+
+    corners = hull['positions'][hull['triangles']]
+    normals = hull['face_normals'][missing]
+    probes = np.array([[.9, .05, .05], [.05, .9, .05], [.05, .05, .9],
+                       [.45, .45, .1], [.45, .1, .45], [.1, .45, .45]])
+    support = np.zeros(len(missing), bool)
+    projected_views = []
+    for view in views:
+        camera = view['camera']
+        basis = np.asarray([camera['right'], camera['down'], camera['toward']])
+        facing = normals @ basis[2]
+        face_ids = np.flatnonzero(facing > 1e-6)
+        projected = (corners - camera['center']) @ basis.T
+        projected[..., :2] = projected[..., :2] * camera['pixelsPerUnit'] + camera['principalPoint']
+        image = view['rgba']
+        _, visible = _visible_source_samples(projected, image, probes @ projected[missing[face_ids]])
+        supported = face_ids[visible.any(axis=1)]
+        support[supported] = True
+        projected_views.append((image, projected, facing, supported))
+    candidates = np.flatnonzero(support)
+    if not candidates.size:
+        return atlas, uv, recovered, {}, 0
+
+    # Store a fixed triangular chart in each tile. The nearest texel on a
+    # hypotenuse tie can be one step outside, so sample those texels on the edge.
+    steps = 16
+    tile_size = steps + 1
+    x, y = np.meshgrid(np.arange(tile_size), np.arange(tile_size))
+    reachable = (x + y <= steps + 1).ravel()
+    sample_x, sample_y = x.ravel()[reachable], y.ravel()[reachable]
+    u, v = sample_x / steps, sample_y / steps
+    outside = np.maximum(0., (u + v - 1) * .5)
+    u, v = u - outside, v - outside
+    grid = np.column_stack((1 - u - v, u, v))
+    tiles = np.empty((len(candidates), len(grid), 4), np.uint8)
+    tiles[:] = [255, 0, 255, 255]
+    best_facing = np.zeros(tiles.shape[:2])
+    source_indices = np.full(tiles.shape[:2], -1, np.intp)
+    for index, (image, projected, facing, supported) in enumerate(projected_views):
+        rows = np.searchsorted(candidates, supported)
+        for start in range(0, len(rows), 256):
+            batch = slice(start, start + 256)
+            selected = rows[batch]
+            face_ids = supported[batch]
+            points = grid @ projected[missing[face_ids]]
+            rgba, visible = _visible_source_samples(projected, image, points)
+            wins = visible & (facing[face_ids, None] > best_facing[selected])
+            tile_ids, sample_ids = np.nonzero(wins)
+            destinations = (selected[tile_ids], sample_ids)
+            tiles[destinations] = rgba[wins]
+            best_facing[destinations] = facing[face_ids[tile_ids]]
+            source_indices[destinations] = index
+
+    useful = (source_indices >= 0).any(axis=1)
+    faces = missing[candidates[useful]]
+    recovered[faces] = True
+    tile_count = len(faces)
+    if not tile_count:
+        return atlas, uv, recovered, {}, 0
+    height, width = atlas.shape[:2]
+    packed_width = max(width, tile_size)
+    tiles_per_row = packed_width // tile_size
+    rows = (tile_count + tiles_per_row - 1) // tiles_per_row
+    packed_size = np.array([packed_width, height + rows * tile_size])
+    packed = np.zeros((packed_size[1], packed_size[0], 4), np.uint8)
+    packed[:height, :width] = atlas
+    uv *= np.array([width, height]) / packed_size
+    corners_uv = np.array([[0, 0], [steps, 0], [0, steps]])
+    extended_texels = 0
+    for index, (face, samples, origins) in enumerate(zip(faces, tiles[useful], source_indices[useful])):
+        left = index % tiles_per_row * tile_size
+        top = height + index // tiles_per_row * tile_size
+        tile = packed[top:top+tile_size, left:left+tile_size]
+        tile[:] = [255, 0, 255, 255]
+        tile[sample_y, sample_x] = samples
+        if extension_distance and (origins < 0).any():
+            visible = np.flatnonzero(origins >= 0)
+            unseen = np.flatnonzero(origins < 0)
+            points = grid @ corners[face]
+            distance, nearest = cKDTree(points[visible]).query(points[unseen])
+            near = distance <= extension_distance
+            targets = unseen[near]
+            tile[sample_y[targets], sample_x[targets]] = samples[visible[nearest[near]]]
+            extended_texels += len(targets)
+        uv[face] = (np.array([left + .5, top + .5]) + corners_uv) / packed_size
+    counts = np.bincount(source_indices[source_indices >= 0], minlength=len(views))
+    attributed = {view['sourceId']: int(count) for view, count in zip(views, counts) if count}
+    return packed, uv, recovered, attributed, extended_texels
+
+
+def _extend_neighbor_charts(hull, uv, partial, limit):
+    """Continue observed edge colors over adjoining unpainted faces, in world units."""
+    triangles = hull['triangles']
+    known = hull['known_faces']
+    extended = np.zeros(len(triangles), bool)
+    if not known.any() or (known | partial).all():
+        return extended
+    corners = hull['positions'][triangles]
+    centers = corners.mean(axis=1)
+    edges = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    shared = np.all(edges[order[1:]] == edges[order[:-1]], axis=1)
+    left, right = order[:-1][shared] // 3, order[1:][shared] // 3
+    lengths = np.linalg.norm(centers[left] - centers[right], axis=1)
+    graph = csr_matrix((lengths, (left, right)), shape=(len(triangles), len(triangles)))
+    distances, _, sources = dijkstra(graph, directed=False, indices=np.flatnonzero(known),
+                                     min_only=True, return_predecessors=True, limit=limit)
+    extended = ~known & ~partial & np.isfinite(distances)
+    donors = sources[extended]
+    # Sample the closest point on the donor's perimeter. The inferred UV
+    # stays inside that observed triangle, including on its shared edge.
+    start = corners[donors]
+    edges = np.roll(start, -1, axis=1) - start
+    offsets = corners[extended, :, None] - start[:, None, :]
+    lengths_sq = np.einsum('fei,fei->fe', edges, edges)
+    t = np.clip(np.einsum('fvei,fei->fve', offsets, edges) / lengths_sq[:, None, :], 0, 1)
+    delta = offsets - t[..., None] * edges[:, None, :]
+    edge = np.einsum('fvei,fvei->fve', delta, delta).argmin(axis=2)
+    fraction = np.take_along_axis(t, edge[..., None], axis=2)
+    uv[extended] = (1 - fraction) * uv[donors[:, None], edge] + fraction * uv[donors[:, None], (edge + 1) % 3]
+    return extended
+
+
+def build_registered_views(root, project, specification, front_source):
+    """Return front-pixel binding geometry and an unscaled source atlas.
+
+    Cameras remain declared estimates. A watertight silhouette intersection
+    cannot certify anatomy, hidden concavities, or a shared rest pose.
+    """
+    specification = resolve(specification, strict=True)
+    document = json.loads(read_text(specification))
+    extension = document.get('chartExtensionDistance', 0)
+    if type(extension) not in (float, int) or not np.isfinite(extension) or extension < 0:
+        raise ValueError('chartExtensionDistance must be a nonnegative finite distance in reconstruction units')
+    records = {item['id']: item for item in project['references']}
+    views = []
+    provenance = []
+    for item in document['views']:
+        source = records[item['referenceId']]
+        if (source['characterId'] != front_source['characterId']
+                or source['outfitId'] != front_source['outfitId']
+                or source.get('review') == 'failed' or not source.get('mayBeReference', True)):
+            raise ValueError('All views must be eligible sources of the same character and outfit')
+        source_path = specification.parent / item['sourcePath'] if item.get('sourcePath') else root / source['path']
+        if sha256(source_path) != source['sha256']:
+            raise ValueError('Frozen view source differs from its imported identity')
+        with Image.open(native(source_path)) as source_image:
+            image = np.asarray(source_image.convert('RGBA'))
+        owner_path = resolve(specification.parent / item['ownersPath'], strict=True)
+        if sha256(owner_path) != item['ownersSha256']:
+            raise ValueError('Declared view segmentation changed')
+        owners = np.load(native(owner_path), allow_pickle=False)
+        remap = item.get('ownersRemap', {})
+        if remap:
+            original_owners = owners.copy()
+            for before, after in remap.items():
+                owners[original_owners == int(before)] = int(after)
+        views.append(dict(view=item['view'], sourceId=source['id'], rgba=image,
+                          owner_mask=owners, camera=item['camera']))
+        provenance.append(dict(referenceId=source['id'], view=item['view'],
+                               sourceSha256=source['sha256'], origin=source['origin'],
+                               ownersSha256=item['ownersSha256'], camera=item['camera']))
+        if 'silhouetteTolerancePath' in item:
+            tolerance_path = resolve(specification.parent / item['silhouetteTolerancePath'], strict=True)
+            if sha256(tolerance_path) != item.get('silhouetteToleranceSha256'):
+                raise ValueError('Declared silhouette tolerance map changed')
+            with Image.open(native(tolerance_path)) as tolerance:
+                if tolerance.mode != 'L' or tolerance.size != (image.shape[1], image.shape[0]):
+                    raise ValueError('Silhouette tolerance must be a matching 8-bit grayscale image')
+                views[-1]['silhouette_tolerance'] = np.asarray(tolerance)
+            provenance[-1]['silhouetteToleranceSha256'] = item['silhouetteToleranceSha256']
+    front = next(view for view in views if view['view'] == 'front')
+    if front['sourceId'] != front_source['id']:
+        raise ValueError('The declared front view must match the build identity source')
+    camera = front['camera']
+    if (not np.array_equal(camera['right'], [1, 0, 0])
+            or not np.array_equal(camera['down'], [0, 1, 0])
+            or not np.array_equal(camera['toward'], [0, 0, 1])):
+        raise ValueError('Pixel-rig binding requires the canonical front camera basis')
+    hull = build_visual_hull(views, document['bounds'], tuple(document.get('resolution', [80, 104, 72])),
+                             silhouette_alpha_threshold=document.get('silhouetteAlphaThreshold', 0))
+    # Every source keeps its exact native RGBA samples; atlas packing changes
+    # coordinates only. The final opaque texel displays unknown geometry.
+    widths = [view['rgba'].shape[1] for view in views]
+    atlas = np.zeros((max(view['rgba'].shape[0] for view in views), sum(widths)+1, 4), np.uint8)
+    starts = np.cumsum([0, *widths[:-1]])
+    for start, view in zip(starts, views):
+        image = view['rgba']
+        atlas[:image.shape[0], start:start+image.shape[1]] = image
+    atlas[0, -1] = [255, 0, 255, 255]
+    corners = hull['positions'][hull['triangles']]
+    scale = float(camera['pixelsPerUnit'])
+    positions = (corners - np.asarray(camera['center'])) * scale
+    positions[:, :, :2] += camera['principalPoint']
+    positions = positions.reshape(-1, 3)
+    uv = np.broadcast_to([(atlas.shape[1]-.5)/atlas.shape[1], .5/atlas.shape[0]],
+                          (len(hull['triangles']), 3, 2)).copy()
+    for index, start in enumerate(starts):
+        selected = hull['face_source_index'] == index
+        uv[selected] = (hull['source_uv'][selected] + [start+.5, .5]) / [atlas.shape[1], atlas.shape[0]]
+    atlas, uv, recovered, patch_samples, extended_texels = _bake_partial_charts(hull, views, atlas, uv, extension)
+    extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
+    owners = hull['face_owners'].copy()
+    mesh = dict(positions=positions, triangles=np.arange(len(positions), dtype=np.int32).reshape(-1, 3),
+                uv=uv.reshape(-1, 2), source_uv=positions[:, :2].copy(),
+                vertex_owners=hull['face_corner_owners'].reshape(-1), face_owners=owners,
+                known_faces=hull['known_faces'], semantic_known_faces=owners > 0,
+                inferred_material_available=recovered | extended,
+                face_source_index=hull['face_source_index'], texture=front['rgba'].copy(),
+                material_atlas=atlas.copy(),
+                binding_positions=(hull['positions']-np.asarray(camera['center']))*scale + [*camera['principalPoint'], 0.],
+                binding_vertex_owners=hull['vertex_owners'], binding_triangles=hull['triangles'],
+                shared_grid_ids=hull['triangles'].reshape(-1))
+    report = dict(geometryKind='inferred-orthographic-silhouette-hull',
+                  frontSourceIndex=next(index for index, view in enumerate(views) if view['view']=='front'),
+                  camerasMeasured=False, sharedRestPoseEstablished=False,
+                  views=provenance, unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
+                  partialMaterialFaces=int(recovered.sum()), partialMaterialSourceTexels=patch_samples,
+                  chartExtensionDistance=extension, extendedChartFaces=int(extended.sum()),
+                  extendedPartialTexels=extended_texels,
+                  originalHullVertices=len(hull['positions']), sourceSamplesRescaled=False,
+                  physicalAnatomyRecovered=False, completeModelPassed=False)
+    return mesh, atlas, report

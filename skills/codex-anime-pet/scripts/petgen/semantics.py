@@ -1,0 +1,146 @@
+"""Parse Codex visual observations into SAM prompts and a rig descriptor.
+
+This module performs coordinate conversion, not visual recognition or image
+segmentation. Boxes and clicks are proposals; only the SAM stage emits masks.
+"""
+import copy
+import json
+import math
+from pathlib import Path
+
+
+def parse_descriptor(descriptor, *, image_size=None):
+    """Validate one observation boundary and return JSON-serializable inputs.
+
+    ``imageSize`` is [width,height]. Normalized XY uses image edges: normalized
+    coordinates map to pixel-center space as n*size-0.5, matching build_rig.
+    SAM click coordinates are clamped to valid pixel centers. Bounding boxes
+    are continuous image-edge xyxy (n*size), not segmentation masks. Joint Z
+    is measured in min(width,height) units and may be negative.
+
+    Parts accept arbitrary names/kinds, positive integer owners and optional
+    JSON metadata such as color; no character-specific anatomy is imposed.
+    Joints retain their normalized representation for rig.build_rig. A joint
+    may explicitly include owner 0 to bind unassigned visible pixels.
+    """
+    if not isinstance(descriptor, dict):
+        raise ValueError('Semantic descriptor must be an object')
+    size = descriptor.get('imageSize')
+    if (not isinstance(size, (list, tuple)) or len(size) != 2
+            or any(type(value) is not int or value < 1 for value in size)):
+        raise ValueError('imageSize must contain positive integer width,height')
+    width, height = size
+    if image_size is not None and tuple(image_size) != tuple(size):
+        raise ValueError('Descriptor imageSize differs from the actual source image')
+
+    def vector(value, count, label, *, normalized_xy=True):
+        if (not isinstance(value, (list, tuple)) or len(value) != count
+                or any(type(item) not in (int, float) or not math.isfinite(item)
+                       for item in value)):
+            raise ValueError(f'{label} requires {count} finite numeric coordinates')
+        result = list(value)
+        if normalized_xy and any(item < 0 or item > 1 for item in result[:2]):
+            raise ValueError(f'{label} XY must be normalized to [0,1]')
+        return result
+
+    def pixel(point):
+        return [point[0]*width-0.5, point[1]*height-0.5]
+
+    parts = descriptor.get('parts')
+    joints = descriptor.get('joints')
+    if not isinstance(parts, list) or not parts:
+        raise ValueError('Nonempty parts required')
+    if not isinstance(joints, list) or not joints:
+        raise ValueError('Nonempty joints required')
+    ids, owners, prompts, parsed_parts = set(), set(), [], []
+    for part in parts:
+        if not isinstance(part, dict):
+            raise ValueError('Each part must be an object')
+        identity, owner = part.get('id'), part.get('owner')
+        if not isinstance(identity, str) or not identity or identity in ids:
+            raise ValueError('Parts require unique nonempty string IDs')
+        if type(owner) is not int or owner <= 0 or owner > 2147483647 or owner in owners:
+            raise ValueError('Parts require unique positive signed-32-bit owner IDs')
+        for key in ('name', 'kind'):
+            if not isinstance(part.get(key), str) or not part[key]:
+                raise ValueError(f'Part {identity} requires a nonempty {key}')
+        box = vector(part.get('box'), 4, f'{identity}.box', normalized_xy=False)
+        if (any(value < 0 or value > 1 for value in box)
+                or box[0] >= box[2] or box[1] >= box[3]):
+            raise ValueError(f'{identity}.box requires normalized ordered xyxy')
+        positive = part.get('positivePoints')
+        negative = part.get('negativePoints', [])
+        if not isinstance(positive, list) or not positive or not isinstance(negative, list):
+            raise ValueError(f'{identity} requires positivePoints and optional negativePoints lists')
+        positive = [vector(point, 2, f'{identity}.positivePoints') for point in positive]
+        negative = [vector(point, 2, f'{identity}.negativePoints') for point in negative]
+        if any(tuple(point) in {tuple(item) for item in positive} for point in negative):
+            raise ValueError(f'{identity} has contradictory positive and negative points')
+        click_pixels = [pixel(point) for point in positive+negative]
+        click_pixels = [[min(width-1., max(0., x)), min(height-1., max(0., y))]
+                        for x, y in click_pixels]
+        pixel_box = [box[0]*width, box[1]*height, box[2]*width, box[3]*height]
+        ids.add(identity)
+        owners.add(owner)
+        parsed = copy.deepcopy(part)
+        parsed.update(box=box, positivePoints=positive, negativePoints=negative,
+                      boxPixels=pixel_box)
+        parsed_parts.append(parsed)
+        prompts.append(dict(id=identity, owner=owner, box=pixel_box,
+                            points=click_pixels, labels=[1]*len(positive)+[0]*len(negative)))
+
+    names, parsed_joints, joint_pixels = set(), [], []
+    for joint in joints:
+        if not isinstance(joint, dict):
+            raise ValueError('Each joint must be an object')
+        name, parent = joint.get('name'), joint.get('parent')
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError('Joints require unique nonempty names')
+        if parent is not None and (not isinstance(parent, str) or parent not in names):
+            raise ValueError('Joint parents must precede their children')
+        position = vector(joint.get('position'), 3, f'{name}.position')
+        allowed = joint.get('owners')
+        if allowed is not None and (not isinstance(allowed, list) or not allowed
+                or any(type(owner) is not int or (owner != 0 and owner not in owners) for owner in allowed)
+                or len(set(allowed)) != len(allowed)):
+            raise ValueError(f'{name}.owners must reference distinct known part owners or 0 for unassigned pixels')
+        parsed = copy.deepcopy(joint)
+        parsed.update(parent=parent, position=position)
+        parsed_joints.append(parsed)
+        joint_pixels.append(dict(name=name, parent=parent,
+                                 position=pixel(position)+[position[2]*min(width, height)]))
+        names.add(name)
+
+    result = dict(imageSize=list(size), parts=parsed_parts, samPrompts=prompts,
+                  rigDescriptor=dict(joints=parsed_joints), jointPixels=joint_pixels,
+                  coordinateConvention='normalized-image-edges; pixel-centers=n*size-0.5; SAM-clicks-clamped',
+                  observationSource='Codex-session-semantic-observation',
+                  segmentationPerformed=False, masksRequired=True)
+    for key in ('features', 'occlusion'):
+        if key in descriptor:
+            result[key] = copy.deepcopy(descriptor[key])
+    # Descriptors cross a JSON boundary; reject nonportable metadata here.
+    try:
+        json.dumps(result, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ValueError('Semantic metadata must be finite JSON data') from error
+    return result
+
+
+def load_descriptor(path, *, image_size=None):
+    """Read a UTF-8 observation JSON and apply the same entry validation."""
+    return parse_descriptor(json.loads(Path(path).read_text(encoding='utf-8')),
+                            image_size=image_size)
+
+
+def observation_request(image_size):
+    """Return instructions for Codex to observe a source; infer no coordinates."""
+    width, height = image_size
+    if type(width) is not int or type(height) is not int or min(width, height) < 1:
+        raise ValueError('Positive integer source size required')
+    return dict(imageSize=[width, height], requestedBy='local-semantic-descriptor',
+                task='Inspect the actual source image in Codex. Describe visible semantic parts and their joint chains, including any ears, tail, or wings. Return normalized image-edge XY coordinates. Preserve visible colors and outfit identity. Mark inferred hidden geometry explicitly. Supply interior positive clicks and optional negative clicks for SAM; boxes are prompts, not masks.',
+                requiredFields=['imageSize', 'parts', 'joints'],
+                partFields=['id', 'name', 'owner', 'box', 'positivePoints', 'negativePoints', 'kind'],
+                jointFields=['name', 'parent', 'position', 'owners'],
+                automaticVisualRecognitionPerformed=False)

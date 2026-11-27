@@ -1,0 +1,57 @@
+Codex anime pet generator
+Copyright (c) 2026 infinitemelancholy and contributors
+
+Project source is MIT licensed. The following external components are used by
+the implemented local processing paths and retain their upstream licenses.
+External source checkouts, dependencies and model weights stay in the local
+model cache. The selected Whale Maid artwork and rendered showcase in
+examples/quickstart are included with the permission of their author,
+@infinitemelancholy. The MIT license covers the generator software and
+documentation. See examples/quickstart/README.md for the showcase credits.
+
+Segmentation:
+- Meta SAM 2 source revision 2b90b9f5ceec907a1c18123530e92e794ad901a4 and
+  SAM 2.1 Hiera Tiny checkpoint: Apache-2.0.
+  https://github.com/facebookresearch/sam2/blob/2b90b9f5ceec907a1c18123530e92e794ad901a4/LICENSE
+- PyTorch and TorchVision: upstream BSD-style licenses.
+  https://github.com/pytorch/pytorch/blob/main/LICENSE
+  https://github.com/pytorch/vision/blob/main/LICENSE
+- hydra-core, OmegaConf, iopath, tqdm, ANTLR4 Python runtime, PyYAML,
+  portalocker, packaging and typing_extensions: retain each installed
+  distribution's license files in the external dependencies directory.
+
+Motion reference analysis:
+- DWPose numeric kernels revision d1d465662312911017d76ad05380dc0cb69a1e3d:
+  Apache-2.0. Its ONNX models are fetched from the yzd-v/DWPose model repository.
+  https://github.com/IDEA-Research/DWPose/blob/d1d465662312911017d76ad05380dc0cb69a1e3d/LICENSE
+  https://huggingface.co/yzd-v/DWPose/tree/f7c16a3
+- YOLOX detector upstream: Apache-2.0.
+  https://github.com/Megvii-BaseDetection/YOLOX/blob/main/LICENSE
+- OpenCV: retain the installed OpenCV distribution's license and third-party
+  notices. The numerical path uses OpenCV DNN and does not require ONNX Runtime.
+  https://github.com/opencv/opencv/blob/4.x/LICENSE
+- FFmpeg/ffprobe are external executables for video timing and decoding. Their
+  build configuration determines the applicable FFmpeg license terms.
+  https://ffmpeg.org/legal.html
+
+Shared image and geometry processing:
+- NumPy: BSD-3-Clause; https://github.com/numpy/numpy/blob/main/LICENSE.txt
+- Pillow: MIT-CMU; https://github.com/python-pillow/Pillow/blob/main/LICENSE
+- SciPy: BSD-3-Clause; https://github.com/scipy/scipy/blob/v1.13.1/LICENSE.txt
+- scikit-image: BSD-3-Clause; https://github.com/scikit-image/scikit-image/blob/v0.24.0/LICENSE.txt
+- imageio: https://github.com/imageio/imageio/blob/master/LICENSE
+- tifffile: https://github.com/cgohlke/tifffile/blob/master/LICENSE
+- lazy-loader: https://github.com/scientific-python/lazy-loader/blob/main/LICENSE.md
+- NetworkX: https://github.com/networkx/networkx/blob/main/LICENSE.txt
+- packaging: https://github.com/pypa/packaging/blob/main/LICENSE
+- psutil for process discovery: BSD-3-Clause.
+  https://github.com/giampaolo/psutil/blob/master/LICENSE
+- pywin32 for Windows host discovery and window access:
+  https://github.com/mhammond/pywin32/blob/main/win32/License.txt
+- websocket-client for host CDP transport: Apache-2.0.
+  https://github.com/websocket-client/websocket-client/blob/master/LICENSE
+
+The setup command preserves upstream model license copies and source URLs in
+the external model cache. Redistributors of external libraries or binaries
+must retain their corresponding upstream license files and notices. Codex is
+a separately installed host; no host client is distributed by this project.

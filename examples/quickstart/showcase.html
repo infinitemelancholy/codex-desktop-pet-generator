@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Whale Maid · Desktop Pet Generator</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #202c43; background: #f8fafc; }
+    body { margin: 0; }
+    main { max-width: 32rem; margin: 0 auto; padding: 2rem 1.25rem; }
+    h1 { margin: 0; font-size: 2rem; letter-spacing: -.04em; }
+    .credit { margin: .25rem 0 1rem; color: #42536b; }
+    .stage { border: 1px solid #d3dce7; border-radius: 1rem; background: #e9eff5; overflow: hidden; }
+    .stage video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+    canvas { display: block; width: min(100%, 19rem); height: auto; margin: 0 auto; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin: 1rem 0; }
+    select, button { font: inherit; padding: .35rem .65rem; border: 1px solid #aebcd0; border-radius: .4rem; }
+    button { background: #263752; color: #fff; cursor: pointer; }
+    select { background: #fff; color: inherit; }
+    :focus-visible { outline: 3px solid #146f9d; outline-offset: 3px; }
+    a { color: #22557b; }
+    #status { margin: .6rem 0; }
+    @media (max-width: 30rem) { main { padding: 1.25rem .9rem; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Whale Maid</h1>
+  <p class="credit">Character by @infinitemelancholy</p>
+  <div class="stage">
+    <canvas id="pet" width="190" height="286" role="img" aria-label="Whale Maid standing idle">
+      <img src="assets/showcase-poster.png" alt="Whale Maid standing idle">
+    </canvas>
+    <video id="angles" src="assets/showcase-angles.mp4" preload="auto" muted loop playsinline aria-hidden="true"></video>
+  </div>
+  <div class="controls">
+    <label for="view">View</label>
+    <select id="view" disabled>
+      <option value="16">Full turn</option>
+      <option value="0">0° · Front</option>
+      <option value="1">22.5°</option>
+      <option value="2">45°</option>
+      <option value="3">67.5°</option>
+      <option value="4">90° · Profile</option>
+      <option value="5">112.5°</option>
+      <option value="6">135°</option>
+      <option value="7">157.5°</option>
+      <option value="8">180° · Back</option>
+      <option value="9">202.5°</option>
+      <option value="10">225°</option>
+      <option value="11">247.5°</option>
+      <option value="12">270° · Profile</option>
+      <option value="13">292.5°</option>
+      <option value="14">315°</option>
+      <option value="15">337.5°</option>
+    </select>
+    <button id="play" type="button" disabled>Play</button>
+  </div>
+  <p id="status" role="status" hidden></p>
+  <p><a href="assets/showcase-turn.mp4">Open the silent turn video</a></p>
+</main>
+<script>
+  const video = document.querySelector('#angles');
+  const canvas = document.querySelector('#pet');
+  const context = canvas.getContext('2d');
+  const view = document.querySelector('#view');
+  const play = document.querySelector('#play');
+  const status = document.querySelector('#status');
+  let frameRequest = null;
+  const poster = new Image();
+  poster.src = 'assets/showcase-poster.png';
+  poster.addEventListener('load', () => {
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      context.drawImage(poster, 0, 0, canvas.width, canvas.height);
+    }
+  });
+
+  function draw() {
+    const tile = Number(view.value);
+    const {width, height} = canvas;
+    context.drawImage(video, (tile % 5) * width, Math.floor(tile / 5) * height,
+                      width, height, 0, 0, width, height);
+  }
+
+  function update() {
+    frameRequest = null;
+    draw();
+    if (!video.paused) {
+      frameRequest = video.requestVideoFrameCallback
+        ? video.requestVideoFrameCallback(update)
+        : requestAnimationFrame(update);
+    }
+  }
+  function start() {
+    video.play().catch(() => {
+      status.textContent = 'Playback is paused. Press Play to start.';
+      status.hidden = false;
+    });
+  }
+
+  video.addEventListener('loadeddata', () => {
+    view.disabled = false;
+    play.disabled = false;
+    draw();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) start();
+  });
+  video.addEventListener('play', () => {
+    status.hidden = true;
+    play.textContent = 'Pause';
+    update();
+  });
+  video.addEventListener('pause', () => {
+    play.textContent = 'Play';
+    if (frameRequest === null) return;
+    if (video.cancelVideoFrameCallback) {
+      video.cancelVideoFrameCallback(frameRequest);
+    } else {
+      cancelAnimationFrame(frameRequest);
+    }
+    frameRequest = null;
+  });
+  video.addEventListener('error', () => {
+    status.textContent = 'The angle video could not load. Open the silent turn video below.';
+    status.hidden = false;
+  });
+  view.addEventListener('change', draw);
+  play.addEventListener('click', () => { if (video.paused) start(); else video.pause(); });
+</script>
+</body>
+</html>

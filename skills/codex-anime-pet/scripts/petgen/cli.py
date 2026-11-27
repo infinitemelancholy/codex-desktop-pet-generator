@@ -1,0 +1,267 @@
+"""Conversation-driven local project CLI; model tools run in Codex itself."""
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import sys
+
+from . import project
+from .project_lock import project_write_lock
+
+
+NATIVE_WRITERS = {'review-native', 'install', 'rollback'}
+PROJECT_WRITERS = {'import', 'prepare', 'attach', 'build', 'assemble', 'record-evidence'} | NATIVE_WRITERS
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    commands = result.add_subparsers(dest='command', required=True)
+    init = commands.add_parser('init', help='Create a private repository-external project')
+    init.add_argument('--workspace', required=True, type=Path)
+    init.add_argument('--style', default='chibi25d', choices=project.STYLES)
+    init.add_argument('--name', default='Anime pet')
+    commands.add_parser('inspect-host', help='Read the selected Codex pet host ID and Windows bounds')
+    closure = commands.add_parser('close-limb-cuts', help='Restore the body underneath separately rigged limbs')
+    closure.add_argument('--model', required=True, type=Path, help='Registered model with detached limb shells')
+    closure.add_argument('--reference', required=True, type=Path, help='Corresponding uncut registered model')
+    closure.add_argument('--owner', required=True, action='append', type=int, help='Removed limb owner, repeatable')
+    closure.add_argument('--output', required=True, type=Path, help='New closed model NPZ for build --model')
+    segment = commands.add_parser('segment', help='Create a reviewable part-owner mask from the registered picture and semantic descriptor')
+    segment.add_argument('--project', required=True, type=Path)
+    segment.add_argument('--image', required=True, help='Registered character or surface image ID')
+    segment.add_argument('--descriptor', required=True, type=Path)
+    segment.add_argument('--output', required=True, type=Path, help='Destination .npy owner map for build --owner-mask')
+    segment.add_argument('--outfit', default='default')
+    segment.add_argument('--device', choices=('cuda', 'cpu'), default='cuda')
+    segment.add_argument('--corrections', type=Path, help='Apply reviewed, source-matched part mask corrections')
+    segment.add_argument('--refine', action='store_true', help='Use a second SAM pass guided by the reviewed point prompts')
+    segment.add_argument('--external-root', type=Path, help='Optional existing SAM 2 installation and model cache')
+    for name in ('import', 'status', 'prepare', 'analyze-motion', 'attach', 'build', 'assemble', 'check',
+                 'record-evidence', 'preview', 'render-video', 'package', 'review-native', 'install', 'rollback'):
+        command = commands.add_parser(name)
+        command.add_argument('--project', required=True, type=Path)
+        if name == 'import':
+            source = command.add_mutually_exclusive_group(required=True)
+            source.add_argument('--file', type=Path)
+            source.add_argument('--url', help='Public web link to a motion reference video')
+            command.add_argument('--role', choices=('character', 'motion', 'surface', 'descriptor', 'source'), default='character')
+            command.add_argument('--character', help='Character ID. Set it on the first import.')
+            command.add_argument('--outfit', default='default')
+            command.add_argument('--origin', choices=('uploaded', 'generated', 'derived'), default='uploaded')
+            command.add_argument('--source-reference', action='append', default=[],
+                                 help='Imported source reference ID for a local file; repeat for each ancestor')
+            command.add_argument('--tool-receipt', help='Tool return receipt or saved receipt reference')
+        elif name == 'prepare':
+            command.add_argument('--kind', choices=('canonical', 'missing-surfaces', 'semantics', 'motion'), default='missing-surfaces')
+            command.add_argument('--character', help='Existing project character ID')
+            command.add_argument('--outfit', default='default')
+            command.add_argument('--motion-reference', help='Selected imported motion reference ID')
+            command.add_argument('--image-reference', action='append', default=[],
+                                 help='Eligible image reference ID. Repeat in order with the primary design first.')
+            command.add_argument('--heads-tall', type=float, help='Target standing proportion for canonical art in head lengths')
+        elif name == 'analyze-motion':
+            command.add_argument('--reference', required=True, help='Imported motion reference ID')
+            command.add_argument('--output', required=True, type=Path, help='Output numeric observations JSON')
+            command.add_argument('--first-frame', type=int, help='First source frame index, inclusive and zero-based')
+            command.add_argument('--last-frame', type=int, help='Last source frame index, inclusive and zero-based')
+            command.add_argument('--subject-region', type=int, nargs=4, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'),
+                                 help='Reviewed subject region in decoded image pixels, with right and bottom exclusive')
+        elif name == 'attach':
+            command.add_argument('--request', required=True)
+            command.add_argument('--artifact', required=True, type=Path)
+            command.add_argument('--review', choices=('unrun', 'passed', 'failed'), default='unrun')
+            command.add_argument('--tool-receipt', help='Tool return receipt or saved receipt reference')
+        elif name == 'build':
+            command.add_argument('--image', required=True, help='Imported source reference ID')
+            command.add_argument('--descriptor', required=True, type=Path)
+            command.add_argument('--owner-mask', required=True, type=Path)
+            command.add_argument('--outfit', default='default')
+            command.add_argument('--max-cell-size', type=int, default=12)
+            command.add_argument('--position-stream', type=Path, help='Authored actor-clock snapshots or action-keyed world geometry for the exact frozen --model vertex order')
+            model_source=command.add_mutually_exclusive_group()
+            model_source.add_argument('--views', type=Path, help='Registered same-character/outfit view specification JSON')
+            model_source.add_argument('--model', type=Path, help='Validated fixed model/rig NPZ; reuse geometry, UV and skin without reconstruction')
+        elif name == 'assemble':
+            command.add_argument('--outfit', required=True, action='append', metavar='OUTFIT=REVISION',
+                                 help='Repeat in desired order; the first outfit is the explicit default')
+            command.add_argument('--revision', help='New candidate revision; existing revisions are preserved')
+        elif name in ('check', 'record-evidence', 'preview', 'render-video', 'package', 'review-native', 'install', 'rollback'):
+            command.add_argument('--revision', required=name != 'check')
+            if name == 'check':
+                command.add_argument('--require', choices=('resources', 'installable', 'accepted'), default='resources',
+                                     help='Exit successfully only when the selected level passes. Accepted includes post-install checks and user acceptance.')
+            if name == 'record-evidence':
+                from .quality import STATES
+                command.add_argument('--gate', required=True, action='append',
+                                     help='Exact quality gate ID; repeat when the same evidence covers multiple gates')
+                command.add_argument('--status', choices=STATES, required=True)
+                command.add_argument('--evidence', type=Path, action='append', default=[],
+                                     help='Reviewed local evidence file; repeat for multiple files')
+                command.add_argument('--note', default='', help='Review result or blocker description')
+            if name == 'preview':
+                command.add_argument('--port', type=int, default=0)
+                command.add_argument('--no-open', action='store_true',
+                                     help='Print the local URL and serve it without launching the default browser')
+            if name == 'render-video':
+                command.add_argument('--output', required=True, type=Path, help='Destination MP4 or transparent WebM')
+                command.add_argument('--alpha', action='store_true', help='Render the actor with a transparent background to WebM')
+                command.add_argument('--action', default='idle')
+                command.add_argument('--outfit')
+                command.add_argument('--yaw', type=float, default=0, help='Fixed camera angle in degrees; whole turns wrap')
+                command.add_argument('--audio-source', type=Path,
+                                     help='Include audio from the original local video used for this source-timed action')
+                command.add_argument('--seconds', type=float, help='Duration in seconds; defaults to one complete clip')
+                command.add_argument('--browser', type=Path, help='Chrome or Edge executable')
+            if name == 'review-native':
+                command.add_argument('--seconds', type=float, default=15, help='Observation seconds per view, or extra timeout allowance per full action')
+                command.add_argument('--action', help='Review this named action after readiness')
+                command.add_argument('--outfit', help='Select this outfit after readiness')
+                command.add_argument('--yaw', type=float, action='append', default=[],
+                                     help='Fixed camera angle in degrees. Repeat for several views; with --turn-once this is the start angle.')
+                command.add_argument('--full-action', action='store_true',
+                                     help='Draw a complete named action and its return to the default pose, once per view')
+                command.add_argument('--turn-once', action='store_true',
+                                     help='Rotate 360 degrees over the authored action clock; requires --full-action')
+            if name in ('package', 'review-native', 'install'):
+                command.add_argument('--host-id', required=True, help='Existing Codex host ID, separate from character ID')
+    return result
+
+
+def dispatch(args):
+    if args.command == 'init':
+        root, document = project.create_project(args.workspace, args.style, args.name)
+        return dict(projectRoot=str(root), project=document)
+    if args.command == 'import':
+        if args.url:
+            if args.role != 'motion' or args.origin != 'uploaded':
+                raise ValueError('--url imports a user-specified motion reference only; use --role motion')
+            if args.source_reference:
+                raise ValueError('--source-reference requires --file')
+            from .reference_url import import_motion_url
+            return import_motion_url(args.project, args.url, character_id=args.character, outfit_id=args.outfit)
+        return project.import_reference(args.project, args.file, role=args.role,
+                    character_id=args.character, outfit_id=args.outfit,
+                    origin=args.origin, references=args.source_reference, receipt=args.tool_receipt)
+    if args.command == 'status':
+        return project.project_status(args.project)
+    if args.command == 'inspect-host':
+        from .runtime_bridge import inspect_host
+        return inspect_host(project.SKILL_ROOT / 'assets/runtime')
+    if args.command == 'prepare':
+        return project.prepare_request(args.project, kind=args.kind,
+                    character_id=args.character, outfit_id=args.outfit, motion_reference_id=args.motion_reference,
+                    image_reference_ids=args.image_reference, heads_tall=args.heads_tall)
+    if args.command == 'analyze-motion':
+        from .motion_reference import analyze_project_motion
+        return analyze_project_motion(args.project, args.reference, args.output,
+                                      first_frame=args.first_frame, last_frame=args.last_frame,
+                                      subject_region=args.subject_region)
+    if args.command == 'attach':
+        return project.attach_artifact(args.project, args.request, args.artifact,
+                    review=args.review, receipt=args.tool_receipt)
+    if args.command == 'close-limb-cuts':
+        from .detached_surface import save_closed_model
+        return save_closed_model(args.model, args.reference, args.owner, args.output)
+    if args.command == 'segment':
+        from .segmentation import segment_project
+        return segment_project(args.project, args.image, args.descriptor, args.output, outfit_id=args.outfit,
+                               device=args.device, external_root=args.external_root,
+                               corrections_path=args.corrections, refine=args.refine)
+    if args.command == 'build':
+        from .compilation import build_project
+        return build_project(args.project, args.image, args.descriptor, args.owner_mask,
+                             outfit_id=args.outfit, max_cell_size=args.max_cell_size,
+                             view_specification=args.views, frozen_model=args.model, position_stream=args.position_stream)
+    if args.command == 'assemble':
+        from .assembly import assemble_builds
+        outfits = {}
+        for value in args.outfit:
+            outfit, separator, revision = value.partition('=')
+            if not separator or not outfit or not revision:
+                raise ValueError('--outfit requires OUTFIT=REVISION')
+            if outfit in outfits:
+                raise ValueError('Duplicate outfit mapping: '+outfit)
+            outfits[outfit] = revision
+        _, document = project.load_project(args.project)
+        if args.revision is not None and any(record['revision'] == args.revision for record in document['builds']):
+            raise ValueError('Build revision already registered: '+args.revision)
+        result = assemble_builds(args.project, outfits, revision=args.revision)
+        root, document = project.load_project(args.project)
+        record = result['buildRecord']
+        if any(item['revision'] == record['revision'] for item in document['builds']):
+            raise ValueError('Build revision already registered: '+record['revision'])
+        document['builds'].append(record)
+        project.write_json(root / 'project.json', document)
+        result['projectRecordUpdated'] = True
+        return result
+    if args.command == 'check':
+        from .compilation import check_build
+        return check_build(args.project, revision=args.revision)
+    if args.command == 'record-evidence':
+        from .deployment import record_build_evidence
+        return record_build_evidence(args.project, args.revision, args.gate, args.status,
+                                     evidence=args.evidence, note=args.note)
+    if args.command == 'preview':
+        from .deployment import serve_preview
+        return serve_preview(args.project, args.revision, port=args.port, open_browser=not args.no_open)
+    if args.command == 'render-video':
+        from .video_preview import render_video
+        return render_video(args.project, args.revision, args.output, action_id=args.action,
+                            outfit_id=args.outfit, seconds=args.seconds, browser=args.browser, alpha=args.alpha,
+                            yaw=args.yaw, audio_source=args.audio_source)
+    if args.command == 'package':
+        from .deployment import package_build
+        return package_build(args.project, args.revision, args.host_id)
+    if args.command == 'review-native':
+        from .deployment import review_native
+        return review_native(args.project, args.revision, args.host_id,
+                             seconds=args.seconds, outfit=args.outfit, action=args.action, yaws=args.yaw,
+                             full_action=args.full_action, turn_once=args.turn_once)
+    if args.command == 'install':
+        from .deployment import install_build
+        return install_build(args.project, args.revision, args.host_id)
+    if args.command == 'rollback':
+        from .deployment import rollback_install
+        return rollback_install(args.project, args.revision)
+    raise ValueError('Unknown command: '+args.command)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        with ExitStack() as stack:
+            if args.command in PROJECT_WRITERS:
+                stack.enter_context(project_write_lock(args.project))
+            if args.command in NATIVE_WRITERS:
+                project.DATA_ROOT.mkdir(parents=True, exist_ok=True)
+                stack.enter_context(project_write_lock(project.DATA_ROOT, lock_name='.native-host.lock',
+                                                       activity='the native Codex host'))
+            result = dispatch(args)
+    except (ValueError, OSError, KeyError, RuntimeError) as error:
+        print(f'{args.command} failed: {error}', file=sys.stderr)
+        return 1
+    except StopIteration:
+        print(f'{args.command} failed: requested project record was not found', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        if args.command == 'preview':
+            return 130
+        if args.command != 'review-native':
+            raise
+        print('Native review interrupted. See the revision’s native-review evidence directory.', file=sys.stderr)
+        return 130
+    # Escaped JSON survives Windows pipes even when the consumer uses a different code page.
+    print(json.dumps(result, ensure_ascii=not sys.stdout.isatty(), indent=2, allow_nan=False, default=str))
+    if args.command == 'check':
+        if not result['resourceHashesPassed']:
+            return 1
+        if args.require == 'installable' and not result['installable']:
+            return 1
+        if args.require == 'accepted' and not (result['quality']['allRequiredGatesPassed']
+                                               and result['quality']['userAccepted'] == 'passed'):
+            return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

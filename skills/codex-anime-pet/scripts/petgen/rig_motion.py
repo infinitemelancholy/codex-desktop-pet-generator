@@ -1,0 +1,286 @@
+"""Compile explicit, target-bound numeric 3D rig motion into existing runtime frames."""
+import re
+import json
+import math
+from petgen.windows_paths import resolve, read_text
+from petgen.project import sha256
+import numpy as np
+
+
+RIG_FIELDS = ('joint_names', 'joint_parents', 'joint_rest', 'joint_offsets')
+SUPPORT_TRACKS = ('supportRequests', 'bodySupportRequests')
+FOOT_STATES = ('planted', 'stance', 'toe', 'toe-anchor-request', 'air', 'swing', 'held',
+               'body-support-request', 'pivot-request', 'step-request', 'unresolved')
+
+
+def _support_frames(document, count):
+    tracks = {}
+    for name in SUPPORT_TRACKS:
+        if name not in document:
+            continue
+        rows = document[name]
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValueError(name + ' requires one entry per timeSeconds sample')
+        tracks[name] = rows
+
+    def finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    for index, row in enumerate(tracks.get('supportRequests', ())):
+        if not isinstance(row, dict) or row.keys() != {'left', 'right'}:
+            raise ValueError(f'supportRequests[{index}] requires left and right feet')
+        for side, request in row.items():
+            state = request.get('state') if isinstance(request, dict) else request
+            if state not in FOOT_STATES:
+                raise ValueError(f'Invalid supportRequests[{index}].{side} state')
+            if isinstance(request, dict):
+                rise = (request.keys() == {'state', 'heelRise'}
+                        and finite(request['heelRise']) and request['heelRise'] >= 0)
+                pitch = request.keys() == {'state', 'pitchRadians'} and finite(request['pitchRadians'])
+                if state not in ('toe', 'toe-anchor-request') or not (rise or pitch):
+                    raise ValueError(f'Invalid supportRequests[{index}].{side} toe request')
+
+    body_fields = {'region', 'anchorId', 'state', 'constraintKind',
+                   'requiresRegisteredMeshAnchor', 'supportProgress', 'targetGroundDistance',
+                   'bodySupportPassed'}
+    for index, row in enumerate(tracks.get('bodySupportRequests', ())):
+        if not isinstance(row, list):
+            raise ValueError(f'bodySupportRequests[{index}] requires a list of requests')
+        for request in row:
+            if (not isinstance(request, dict) or request.keys() - body_fields
+                    or not all(isinstance(request.get(key), str) and request[key].strip()
+                               for key in ('region', 'anchorId'))
+                    or request.get('state') not in ('establish', 'hold', 'release')
+                    or request.get('constraintKind') not in ('support', 'nonpenetration')
+                    or request.get('requiresRegisteredMeshAnchor', True) is not True
+                    or request.get('bodySupportPassed', False) is not False):
+                raise ValueError(f'Invalid bodySupportRequests[{index}] request')
+            if 'supportProgress' in request:
+                progress = request['supportProgress']
+                if not finite(progress) or not 0 <= progress <= 1:
+                    raise ValueError(f'Invalid bodySupportRequests[{index}] progress')
+            if 'targetGroundDistance' in request:
+                distance = request['targetGroundDistance']
+                if not finite(distance) or distance < 0:
+                    raise ValueError(f'Invalid bodySupportRequests[{index}] ground distance')
+            if (request['constraintKind'] == 'support' and request['state'] != 'hold'
+                    and not {'supportProgress', 'targetGroundDistance'} & request.keys()):
+                raise ValueError(f'bodySupportRequests[{index}] requires a contact path')
+    return tracks
+
+
+def compile_rig_motion_clip(document, rig):
+    """Validate once at import, then serialize existing local/FK frame contracts.
+
+    Input samples include the exact start and end instants, not exposure delays.
+    World JR rotates rest-relative skin vectors; world JP is the joint origin.
+    Optional expression and support tracks align with these exact samples.
+    Compiling a support request does not solve or verify the contact.
+    """
+    if document.get('schema') != 'petgen-rig-motion-clip-v1':
+        raise ValueError('Expected petgen-rig-motion-clip-v1 numeric 3D clip')
+    loop = document.get('loop', False)
+    if type(loop) is not bool:
+        raise ValueError('Numeric rig motion loop must be a boolean')
+    target = document['targetRig']
+    arrays = {}
+    for name in RIG_FIELDS:
+        expected = np.asarray(rig[name])
+        dtype = target['storageDtypes'][name]
+        if dtype != expected.dtype.str:
+            raise ValueError('Target rig dtype changed: ' + name)
+        actual = np.asarray(target[name], dtype=np.dtype(dtype))
+        if actual.shape != expected.shape or actual.tobytes() != expected.tobytes():
+            raise ValueError('Target rig bits changed: ' + name)
+        arrays[name] = expected
+    names, parents = arrays['joint_names'], arrays['joint_parents']
+    rest = np.asarray(arrays['joint_rest'], dtype=float)
+    offsets = np.asarray(arrays['joint_offsets'], dtype=float)
+    count = len(names)
+    if (count == 0 or names.shape != (count,) or len(set(names)) != count
+            or parents.shape != (count,) or rest.shape != (count, 3)
+            or offsets.shape != (count, 3) or not np.isfinite(rest).all()
+            or not np.isfinite(offsets).all()
+            or not np.issubdtype(parents.dtype, np.integer)
+            or any(p < -1 or p >= j for j, p in enumerate(parents))):
+        raise ValueError('Target rig requires finite parent-first names/rest/offsets')
+    for j, parent in enumerate(parents):
+        if parent >= 0 and (np.linalg.norm(offsets[j]) == 0
+                or not np.allclose(rest[j] - rest[parent], offsets[j], rtol=0, atol=1e-10)):
+            raise ValueError('Target rig rest and offsets disagree')
+    provenance = document['sourceProvenance']
+    for name in ('repository', 'commit', 'license', 'assetSHA256', 'assetPath', 'clipName'):
+        if not isinstance(provenance.get(name), str) or not provenance[name]:
+            raise ValueError('Explicit 3D source provenance required: ' + name)
+    if (not re.fullmatch(r'[0-9a-fA-F]{40}', provenance['commit'])
+            or not re.fullmatch(r'[0-9a-fA-F]{64}', provenance['assetSHA256'])):
+        raise ValueError('Source commit/asset SHA must be full hexadecimal hashes')
+    times = np.asarray(document['timeSeconds'], dtype=float)
+    positions = np.asarray(document['jointPositions'], dtype=float)
+    rotations = np.asarray(document['jointRotations'], dtype=float)
+    if (times.ndim != 1 or len(times) < 2 or not np.isfinite(times).all()
+            or times[0] != 0 or np.any(np.diff(times) <= 0)):
+        raise ValueError('Clip needs finite strictly increasing times starting at zero')
+    support = _support_frames(document, len(times))
+    expressions = document.get('expressions')
+    if 'expressions' in document:
+        if not isinstance(expressions, list) or len(expressions) != len(times):
+            raise ValueError('expressions requires one entry per timeSeconds sample')
+        for index, weights in enumerate(expressions):
+            if (not isinstance(weights, dict)
+                    or any(not isinstance(name, str) or not name
+                           or type(value) not in (int, float)
+                           or not (-1 if name.rsplit('.', 1)[-1] in ('eyeYaw', 'eyePitch') else 0) <= value <= 1
+                           for name, value in weights.items())):
+                raise ValueError(f'expressions[{index}] requires normalized named weights')
+    if (positions.shape != (len(times), count, 3)
+            or rotations.shape != (len(times), count, 3, 3)
+            or not np.isfinite(positions).all() or not np.isfinite(rotations).all()):
+        raise ValueError('Clip needs finite complete world JP/JR samples')
+    identity = np.eye(3)
+    if (not np.allclose(rotations @ rotations.swapaxes(-1, -2), identity, rtol=0, atol=1e-8)
+            or not np.allclose(np.linalg.det(rotations), 1, rtol=0, atol=1e-8)):
+        raise ValueError('World rotations must belong to SO(3), without reflection or scale')
+    roots = np.flatnonzero(parents == -1)
+    root_translation = positions[:, roots[0]] - rest[roots[0]]
+    locals_ = rotations.copy()
+    for j, parent in enumerate(parents):
+        if parent < 0:
+            predicted = rest[j] + root_translation
+        else:
+            predicted = positions[:, parent] + np.einsum('fij,j->fi', rotations[:, parent], offsets[j])
+            locals_[:, j] = rotations[:, parent].swapaxes(-1, -2) @ rotations[:, j]
+        if not np.allclose(positions[:, j], predicted, rtol=0, atol=1e-8):
+            raise ValueError('World JP/JR does not satisfy fixed target FK: ' + str(names[j]))
+    if loop:
+        first, last = (expressions[0], expressions[-1]) if expressions is not None else ({}, {})
+        if (not np.allclose(positions[0], positions[-1], rtol=0, atol=1e-8)
+                or not np.allclose(rotations[0], rotations[-1], rtol=0, atol=1e-8)
+                or any(abs(first.get(name, 0) - last.get(name, 0)) > 1e-8
+                       for name in first.keys() | last.keys())):
+            raise ValueError('Numeric rig motion loop requires matching endpoint poses and expression weights')
+    matrices = np.broadcast_to(np.eye(4), (len(times), count, 4, 4)).copy()
+    matrices[:, :, :3, :3] = rotations
+    matrices[:, :, :3, 3] = positions
+    packed = matrices.swapaxes(-1, -2).reshape(len(times), count, 16)
+    frames = [dict(timeMs=float(t * 1000), clockMs=float(t * 1000),
+                   sourceFrameId=provenance['assetSHA256'] + ':' + str(index),
+                   localRotations=locals_[index].tolist(), jointMatrices=packed[index].tolist(),
+                   rootTranslation=root_translation[index].tolist(),
+                   expression=dict(expressions[index]) if expressions is not None else {},
+                   support=dict(left='unresolved', right='unresolved'))
+              for index, t in enumerate(times)]
+    if 'supportRequests' in support:
+        for frame, requests in zip(frames, support['supportRequests']):
+            frame['support'] = requests
+    if 'bodySupportRequests' in support:
+        for frame, requests in zip(frames, support['bodySupportRequests']):
+            frame['bodySupportRequests'] = [
+                {**request, 'requiresRegisteredMeshAnchor': True, 'bodySupportPassed': False}
+                for request in requests]
+    return dict(durationMs=float(times[-1] * 1000), loop=loop, frames=frames,
+                source='numeric-rig-motion-3d', sourceProvenance=dict(provenance),
+                sourceCoordinateSpace=document.get('coordinateSpace'),
+                sourceDefaultBehaviorSubstitution=False, observed2D=False,
+                supportPassed=False, contactPassed=False, collisionPassed=False,
+                continuousContactPassed=False, fullActionPassed=False)
+
+
+def retarget_rig_motion_document(document, rig, specification):
+    """Transfer explicit world rotations in the SAME declared xyz basis.
+
+    Calibration maps target rest vectors into source rest vectors; root scale
+    and origin are explicit. Unmapped target joints inherit their parent world
+    rotation. This preserves lengths, not contact or anatomical suitability.
+    """
+    source_rig = {key: np.asarray(document['targetRig'][key],
+        dtype=document['targetRig']['storageDtypes'][key]) for key in RIG_FIELDS}
+    source_clip = compile_rig_motion_clip(document, source_rig)
+    names = list(map(str, rig['joint_names']))
+    source_names = list(map(str, source_rig['joint_names']))
+    mapping = specification['jointMap']
+    calibration = specification['worldRotationCalibration']
+    scale = specification['rootScale']
+    offset = np.asarray(specification['rootOffset'], float)
+    if (specification.get('sameCoordinateBasis') is not True
+            or not isinstance(mapping, dict) or not mapping or set(mapping)-set(names)
+            or set(mapping.values())-set(source_names) or set(calibration)!=set(mapping)
+            or type(scale) not in (int,float) or not np.isfinite(scale) or scale<=0
+            or offset.shape!=(3,) or not np.isfinite(offset).all()):
+        raise ValueError('Retarget requires explicit valid name map, per-joint calibration, same coordinate basis, positive root scale and finite offset')
+    calibration = {name: np.asarray(value,float) for name,value in calibration.items()}
+    for value in calibration.values():
+        if (value.shape!=(3,3) or not np.isfinite(value).all()
+                or not np.allclose(value@value.T,np.eye(3),rtol=0,atol=1e-8)
+                or not np.isclose(np.linalg.det(value),1,rtol=0,atol=1e-8)):
+            raise ValueError('Retarget calibration must be proper rotations')
+    parents=np.asarray(rig['joint_parents']); rest=np.asarray(rig['joint_rest'])
+    roots=np.flatnonzero(parents==-1)
+    if len(roots)!=1 or str(rig['joint_names'][roots[0]]) not in mapping:
+        raise ValueError('Retarget requires exactly one explicitly mapped target root')
+    source_root=source_names.index(mapping[str(rig['joint_names'][roots[0]])])
+    if source_rig['joint_parents'][source_root]!=-1:
+        raise ValueError('Target root must map to source root')
+    source_rotations=np.asarray(document['jointRotations'])
+    source_positions=np.asarray(document['jointPositions'])
+    positions=[]; rotations=[]
+    for index, frame in enumerate(source_clip['frames']):
+        world=np.empty((len(names),3,3)); posed=np.empty((len(names),3))
+        translation=(source_positions[index,source_root]-source_rig['joint_rest'][source_root])*scale+offset
+        for joint,(name,parent) in enumerate(zip(names,parents)):
+            world[joint]=(source_rotations[index,source_names.index(mapping[name])]@calibration[name]
+                if name in mapping else world[parent])
+            posed[joint]=(rest[joint]+translation if parent<0 else
+                posed[parent]+world[parent]@rig['joint_offsets'][joint])
+        rotations.append(world.tolist()); positions.append(posed.tolist())
+    target={key:np.asarray(rig[key]).tolist() for key in RIG_FIELDS}
+    target['storageDtypes']={key:np.asarray(rig[key]).dtype.str for key in RIG_FIELDS}
+    evidence = dict(specification=specification,
+        unmappedTargetJoints=[name for name in names if name not in mapping],
+        inheritedUnmappedRotations=True,sameCoordinateBasisRequired=True,
+        contactPassed=False,fullActionPassed=False)
+    dropped_support = [name for name in SUPPORT_TRACKS if name in document]
+    if dropped_support:
+        evidence['droppedSupportTracks'] = dropped_support
+    return {**{key: value for key, value in document.items() if key not in SUPPORT_TRACKS},
+        'targetRig':target,'jointPositions':positions,'jointRotations':rotations,
+        'retargetEvidence':evidence}
+
+
+def compile_project_rig_motion_overrides(project_root, project_document, overrides, rig, *,
+        character_id, outfit_id, allowed_action_ids=None):
+    """Import provenance-bound 3D numeric references for explicitly named actions."""
+    root=resolve(project_root, strict=True)
+    if not isinstance(overrides,list):raise ValueError('descriptor.rigMotionOverrides must be a list')
+    references={row['id']:row for row in project_document['references']}
+    actions={}; reports=[]; sources={}
+    allowed = allowed_action_ids if callable(allowed_action_ids) else (
+        frozenset(allowed_action_ids).__contains__ if allowed_action_ids is not None else None)
+    for request in overrides:
+        action=request['actionId']; reference_id=request['motionReferenceId']
+        if (not isinstance(action,str) or not action or action.startswith('duo.')
+                or action in actions or allowed is not None and not allowed(action)):
+            raise ValueError('Rig override requires a unique allowed single-actor actionId')
+        reference=references[reference_id]
+        if (reference['role']!='motion' or reference.get('characterId')!=character_id
+                or reference.get('outfitId')!=outfit_id or reference.get('review')=='failed'
+                or reference.get('mayBeReference') is False):
+            raise ValueError('Rig motion reference must belong to target actor/outfit and cannot be rejected')
+        filename=resolve(root/reference['path'], strict=True)
+        if not filename.is_relative_to(root) or sha256(filename)!=reference['sha256']:
+            raise ValueError('Imported rig motion reference path/hash changed')
+        document=json.loads(read_text(filename))
+        if 'retarget' in request:
+            document=retarget_rig_motion_document(document,rig,request['retarget'])
+        clip=compile_rig_motion_clip(document,rig)
+        clip.update(motionReferenceId=reference_id,motionSha256=reference['sha256'],
+            targetCharacterId=character_id,targetOutfitId=outfit_id)
+        if 'retargetEvidence' in document:clip['retargetEvidence']=document['retargetEvidence']
+        actions[action]=clip
+        reports.append(dict(actionId=action,motionReferenceId=reference_id,motionSha256=reference['sha256'],
+            frames=len(clip['frames']),durationMs=clip['durationMs'],
+            retargetEvidence=document.get('retargetEvidence'),
+            supportPassed=False,collisionPassed=False,fullActionPassed=False))
+        sources[reference_id]={key:reference[key] for key in ('id','role','path','sha256','characterId','outfitId')}
+    return dict(actions=actions,rigMotionOverrideReport=reports,motionSources=list(sources.values()),
+        explicitOverrideOnly=True,fullActionPassed=False)

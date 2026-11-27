@@ -1,0 +1,239 @@
+---
+name: codex-anime-pet
+description: Use images of one anime humanoid character and optional motion references to create, resume, refine, preview, and install a desktop pet in an existing Codex host, using Codex image generation and local builds. Supports multiple outfits, including ears, tails, and wings.
+---
+
+# Codex anime pet
+
+Create a consistent animated pet from the user's character pictures, keep private work outside the source repository, and install a verified result into their existing Codex pet host.
+
+## Start or resume
+
+Start a new project in **Q版2.5D (`chibi25d`)** by default. Use **保留原比例 (`original`)** when requested. Persist the style and resume existing projects with their saved choice.
+
+Use `scripts/pet.py` as the local command entrypoint. Resolve it relative to this skill directory and read `--help` and the relevant subcommand's `--help` before invoking it. Commands include `init`, `import`, `status`, `prepare`, `analyze-motion`, `attach`, `segment`, `build`, `assemble`, `check`, `record-evidence`, `preview`, `render-video`, `package`, `review-native`, `install`, and `rollback`.
+
+After reviewing the semantic descriptor, use `segment` with the registered image and SAM 2 to create an owner mask. Review its PNG and its unknown and overlapping areas before passing the NPY to `build --owner-mask`. Use the source-matched correction format for reviewed edits. See [segmentation.md](references/segmentation.md).
+
+Use `preview` for a local browser view or `preview --no-open` to serve the same URL for a separate viewer. For a source-timed dance, `render-video --audio-source <original-media>` uses the registered source clock to keep the sound in sync. Use `check --require installable` before installing and `check --require accepted` when reporting the character's final recorded acceptance.
+
+For a continuation, run `status` first and use its saved inputs, completed requests, failed scope, and next action. See [project-contract.md](references/project-contract.md) for recovery and dependency rules.
+
+## Read the pictures
+
+Inspect the attached images before editing. Import the selected character's original files into a user project directory outside any source repository. Use one outfit by default. When the user requests more, group their pictures by the requested outfits and retain each design. A single picture is a valid starting input. Anime humanoids can have ears, tails, or wings. Ask which character or outfit to use when the images and conversation leave a material ambiguity.
+
+The default pet has a natural standing idle with subtle breathing, head motion and blinking, sampled at 60 Hz. Build only the additional actions the user names and supplies a reference for. Preserve the chosen source subject, movement, order, timing and holds. Infer ownership maps, rig structure, UVs and other implementation fields yourself.
+
+When the user changes head-to-body proportions, prepare new canonical art with
+`--kind canonical --heads-tall NUMBER` and identify the intended source art
+with `--image-reference ID`. Review the crown-to-chin and standing heights
+on the returned artwork. Attach the reviewed front and pass its reference ID
+first to the next surface and semantics requests. Keep that version's
+proportions throughout the outfit's views, rig and actions.
+
+## Generate and build
+
+When testing a different body shape, check turns between registered views
+and inspect the clothing exposed by a lifted arm. Match overlapping details
+to one visible surface, restore open cuts left by detached limbs, and fit an
+occluded wrist against the new silhouette while preserving source hand
+contacts. The [project contract](references/project-contract.md) includes
+the authoring commands and raised-arm paint binding. Replay the complete
+action into and out of idle at the host's actual display size.
+
+1. Run `prepare` for the next unresolved scope and inspect its requested inputs and outputs.
+2. Use Codex's built-in image-generation tool to produce the requested art. For edits, inspect local references first and provide their real paths. Preserve identity and outfit design across views and actions. Automatically author missing surfaces using the same character and outfit references, retaining the distinction between observed artwork and inferred surfaces in private provenance.
+3. Receive each actual returned image file, inspect it, and register it with `attach`. Retain the tool return, request identity, reference hashes, and output hash. If a tool returns image content without a usable local file, obtain its supported artifact export before attaching. A text assertion of generation is not an image artifact.
+4. Run `build` to compile attached artifacts into the local model, motions, transitions, and runtime. Use one consistent character model per outfit; preserve its material identity across actions. Do not substitute a different whole-character drawing at each action boundary.
+5. Run `check`, examine its failures, and inspect full actions and transitions through `preview`. Review at normal desktop size as well as detail size. Repair the failed scope, reusing unchanged accepted work.
+
+For a new character with a directional atlas, the builder measures the
+displacement between adjacent drawings automatically. Review the actual
+desktop turn between registered views, especially where one side of a face
+or garment disappears. Correct misdrawn overlaps in the source tiles.
+
+Use `render-video --project <directory> --revision <revision> --output
+<video.mp4>` for the default idle as a 1920 × 1080 MP4 at 60 fps. For an
+imported action or another outfit, pass `--action` or `--outfit`. Inspect the
+encoded frame rate and compare the actual movement to the reference.
+
+For a requested action, import the original with `--role motion --file <video>`
+or `--role motion --url <video-link>` and run `prepare --kind motion
+--motion-reference <reference-id>`. Use `analyze-motion` for numeric observations
+and select the requested source frame range when a video contains other shots.
+Use `--subject-region LEFT TOP RIGHT BOTTOM` when a reviewed region isolates
+the requested person in that range. Review the original frame coordinates
+and inferred detections before choosing the subject.
+For a complete performance, inspect every shot and retain the original exposure
+times, including the final one. For filmed motion use `sampleMode:
+"source-continuous"` on the override. This preserves source poses while
+sampling the articulated rig between frames at 60 Hz. Use `hold` for intentionally
+stepped footage. Use explicit `sourceSegments` for edits, keeping one reviewed
+dancer across shots. Compare hands, body direction changes, and visible planted
+feet at the original playback speed and check entrance and return to idle.
+For hands near the face, register visible wrists, fingertips, and eye openings
+in the same source frames. Use `faceRelativeHands` for palm targets expressed
+in the head's rest-image coordinates. Reviewed local rotations and material
+weights can be attached to the same observed frame via `sourcePoseCorrections`.
+Review the actual rendered fingers and cuffs over the eyes and hair, including
+the frames immediately before and after contact and the final held exposure.
+Each hand target identifies a `sourceFrameId` and supplies a 2D palm center,
+unit direction, strength and observed foreground flag per named arm chain.
+An authored correction supplies that source ID, a `localRotations` map of
+joint names to proper 3 × 3 rotations, and optional expression weights.
+Held exposures inherit their observed pose. When the source shows a hand
+toward the camera, register its apparent span against the eye spacing.
+Use sparse `surfaceMorphs.channels` with rest-space vertex displacements
+and the exact frozen `modelSha256` to keep the cuff attachment fixed.
+Attach actual numeric observations as
+`petgen-motion-reference-v1`, or an explicit fixed-rig 3D clip as
+`petgen-rig-motion-clip-v1`; motion artifacts remain motion references. Bind
+the returned reference ID through the descriptor's `motionOverrides` or
+`rigMotionOverrides` for the intended action, such as `dance.op` or
+`motion.stretch`. Set an optional `label` to the user's display name for the
+action. Review at source timing against the actual video. See
+[project-contract.md](references/project-contract.md) for 3D rig mapping.
+
+For multiple outfits, freeze a separate canonical rest source, identity features,
+materials, and model for each outfit. Use the same idle hair, garment materials,
+and rig across all motions for that outfit.
+Build each outfit, then run `assemble --project <directory> --outfit
+<default-outfit>=<revision> --outfit <another-outfit>=<revision>` with an optional
+new `--revision`. The first mapping explicitly selects the default appearance.
+The command registers a new combined candidate while preserving the source
+builds. Check and preview that combined revision; successful assembly is a
+resource/coverage result, not visual or native acceptance.
+
+New assemblies, exports and installations use single-character builds. Keep
+previous duet packages available for historical preview and rollback.
+
+For registered front/side/back sources, use `build --views <specification.json>`
+alongside the front `--image`, `--descriptor`, and `--owner-mask`. Every view
+must belong to the same character and outfit. The specification identifies
+imported reference IDs, absolute mask paths with SHA-256, camera bases, owner
+remapping, and reconstruction bounds. Keep materials bound to their original
+view samples. Camera parity inferred from a mirrored illustration is an
+estimate, not a measured camera or proof of matching rest poses. A multiview
+hull remains a candidate until its actual geometry, animation and Codex views
+pass; creating it does not authorize installation of an unreviewed model.
+
+When the local reconstruction has produced a validated fixed mesh/rig NPZ,
+use `build --model <model.npz>` instead of `--views`. This keeps the exact
+geometry, UV and skin across builds and actions. The NPZ fingerprint and
+canonical source RGBA must match; reusing a model does not sign its visual,
+physical, native or installation gates.
+
+For an explicit offline vertex snapshot stream, add `--position-stream
+<positions.json>` to `build --model`. The stream uses
+`pet-position-stream-v1`, actor time, explicit `sampleMode` of `hold` or `linear`, and the frozen model's
+exact vertex order. Preview, assembly and packaging retain its declared
+SHA256. `hold` keeps the latest snapshot. `linear` brackets actor time and interpolates each world-position coordinate, clamping outside the supplied time range. This route provides no action playback
+and its action acceptance gates remain blocked. Use a rigged or action-stream
+build when the project needs action playback.
+
+For explicitly authored geometry clips, the same `--position-stream` flag
+accepts `pet-action-position-streams-v1`. Bind it to the exact `--model` SHA256
+and declare the default action, bridge duration and each action's complete
+hold/linear samples, duration and loop flag. Loop endpoints must close exactly.
+The native action controller preserves actor/secondary time, interrupted world
+trajectories and drag release/resume. Bridges continue both outgoing and incoming
+trajectories with a quintic weight whose first two endpoint derivatives are zero.
+Interrupting a bridge retains its moving trajectory. Authored hold/linear knots
+keep their own continuity limits. The preview seeks individual authored clips.
+Outfits with matching action IDs, durations, loops and default action preserve
+phase through an atomic appearance swap using their own vertex orders. This
+does not interpolate vertices between different outfit meshes. Read
+[project-contract.md](references/project-contract.md).
+Authored geometry and C0 routing do not sign natural dynamics, contact,
+collision, C2 transitions or production presentation.
+
+For grounded linear geometry, use the offline
+`continuous_geometry.linear_grounded_partition` API described in
+[project-contract.md](references/project-contract.md). It derives actual sole
+contact switches and a common actor/rig placement. Insert those switches in
+the authored stream and verify the resulting floor and collision paths.
+Keep jumps and other airborne segments explicit.
+
+For geometry expressions on a world-position stream, explicitly declare
+`morphMode: "skinned-rest-delta-v1"` in the stream and include the matching
+same-clock column-major `jointMatrices` in every sample. The renderer adds
+each rest-space morph delta after rotating it by the model's skin weights
+and these matrices; the streamed base positions stay authoritative. Linear
+sampling interpolates both base coordinates and matrix entries between the
+same two samples. This defines a linear deformation field, not a new SO(3)
+motion or a collision certificate. Existing streams without this declaration
+retain their previous material-expression behavior.
+
+Position-stream samples can also carry an `expression` map. Native playback
+and preview sample it on the same actor clock as the position and matrix
+packet, using the declared hold/linear mode. Missing channels are zero.
+Use normalized `[0, 1]` weights; `eyeYaw` and `eyePitch` accept `[-1, 1]`.
+Nearby pointer gaze takes priority and leaving its region resumes the stream.
+This plays authored expression samples while the stream's action-routing
+gates remain separate.
+
+For explicitly authored undersides, a frozen model can supply per-corner
+`back_face_uv` and per-face `back_known_faces` into its material atlas. Follow
+the underside contract below and retain generated-image provenance separately
+from observed fronts. Undeclared backs remain unknown.
+
+For reconstruction with separate physical parts and fine source artwork,
+read [layer-contract.md](references/layer-contract.md). Use the generic array
+kernels with private source/rest specifications. Keep material observation,
+semantic ownership and inferred mechanics distinct.
+When a sleeve moves away from the waist, check the exposed cloth from both
+oblique sides. For translucent costume projections over moving limbs, bind
+`opaqueBackingOwners.partKinds` to the arm and leg kinds declared for this
+character. Check the full action with the arms raised and lowered against
+light and dark backgrounds at the actual desktop size.
+The same contract documents the optional affine-chord noncoplanarity kernel;
+retain all unresolved collision candidates for native CCD.
+For thin or coplanar static contact, the contract also documents exact
+binary64 segment/triangle classification and a complete-candidate static
+mesh adapter. For mesh assembly, use the documented triangle topology audit
+to check vertex links as well as edge incidence and winding. Keep static
+contact, topology and continuous motion separate.
+
+The image-generation tool is called by the active Codex session. Local scripts perform deterministic processing; they do not call a paid model API. If the tool is unavailable or returns no image, preserve the pending request and report that specific blocker. Bound retries by the user's agreed generation budget and stop repeated attempts on an unchanged failure.
+
+## Preview and install
+
+Use the bundled read-only local preview for the exact build revision. Its HTTP surface serves preview resources only; generation and recovery run through the conversation and CLI.
+For an assembled build, switch outfits in the preview to compare their geometry and motion at the same yaw.
+
+Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Use the existing Codex host; do not register pets or avatars, invoke cloud Pets lifecycle tools, or overwrite another host's identity.
+
+Use `inspect-host` to read the selected visible host. For pre-install native
+review, run `review-native --project <directory> --revision <revision> --host-id <host-id>`.
+Add `--outfit <id> --action <id> --full-action --turn-once` to play the
+complete action in the host, turn through 360 degrees on the action clock
+and wait for idle to resume. For fixed views, omit `--turn-once` and
+repeat `--yaw <degrees>` for each complete playback. The receipt includes
+the last displayed source frame, camera angle and return to idle.
+The original native sprite must be visible. Exit any existing custom player
+using its documented stop procedure first. The command temporarily presents
+the frozen export, reads the actual window, and restores the original sprite
+on exit. Use `--seconds` to set the review duration or Ctrl+C to end early.
+Use `--action` and `--outfit` to select a specific case. Local JSON observations
+go to `evidence/<revision>/native-review/`. Review recorded behavior for each
+claimed gate before attaching that evidence to the ledger.
+
+After the requested scope passes its checks and actual visual review, package the frozen build, install within the user's authorization, retain a rollback version, and verify the installed host. Record browser, native, installed, and user-acceptance evidence separately. If host connection fails, preserve the candidate and report that installation remains pending.
+
+Use `record-evidence --project <directory> --revision <revision> --gate
+<quality-gate-id> --status <status> --evidence <review-file>` to attach a
+completed review to that frozen build. Find gate IDs in its
+`evidence/<revision>/quality.json`. Repeat `--gate` when the same review
+explicitly covers several gates. Record `userAccepted` separately using the
+user's saved decision.
+
+## Delivery
+
+Implement directly and run meaningful checks for known failures and actual
+behavior. Do not use TDD or a Red/Green ceremony. Before showing an original
+test character, explain that it is an original technical demonstration and
+which capability it exercises; keep its results separate from the user's
+character and acceptance.
+
+Report the private project path, preview/build revision, actual installed revision, checks completed, and any remaining action. For a partial or failed run, state the next resumable step. On local regeneration, keep the usable installed revision until its replacement passes. Do not claim full pet completion from a contact sheet, local frame, structural check, or package alone.

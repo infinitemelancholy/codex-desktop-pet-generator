@@ -1,0 +1,338 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Character preview</title>
+<style>
+ *{box-sizing:border-box}
+ body{margin:0;background:#f1f4f3;color:#1c302d;font:15px/1.4 system-ui,sans-serif}
+ main{max-width:960px;margin:0 auto;padding:clamp(16px,4vw,40px)}
+ h1{margin:0 0 16px;font-size:clamp(23px,4vw,32px);line-height:1.18;letter-spacing:-.025em}
+ [hidden]{display:none!important}
+ .panel{background:#fff;border:1px solid #cdd8d5;border-radius:14px}
+ .stage{display:flex;align-items:safe center;justify-content:safe center;min-height:340px;max-height:72vh;overflow:auto;padding:18px;background:#e1eae6}
+ canvas{display:block;flex:none;image-rendering:pixelated;outline-offset:3px}
+ canvas[data-background=checker]{background:repeating-conic-gradient(#ddd 0 25%,white 0 50%) 0/16px 16px}
+ canvas[data-background=light]{background:#fff}
+ canvas[data-background=dark]{background:#222}
+ #composition{width:1920px;max-width:100%;height:auto}
+ .controls{margin-top:12px;padding:14px 16px}
+ .control-row{display:flex;align-items:end;flex-wrap:wrap;gap:10px 14px}
+ .control-row + .control-row{border-top:1px solid #e1e8e5;margin-top:12px;padding-top:12px}
+ label{display:grid;gap:3px;color:#3e524f;font-size:13px;font-weight:600;min-width:0}
+ .range{min-width:min(100%,180px);flex:1}
+ output{font-variant-numeric:tabular-nums;white-space:nowrap;color:#2f4944}
+ #time{display:block;min-width:11ch;padding-block:8px}
+ select,button{min-height:36px;max-width:100%;font:inherit;border:1px solid #bfcdc9;border-radius:7px;padding:5px 8px;background:#fff;color:#1c302d}
+ #play{min-width:68px;background:#176458;border-color:#176458;color:#fff;cursor:pointer}
+ #play:disabled{opacity:.5;cursor:default}
+ input[type=range]{width:100%;margin:0;min-height:36px;accent-color:#176458}
+ :is(button,select,input,summary,canvas):focus-visible{outline:2px solid #176458;outline-offset:2px}
+ #notice,#render-error{margin:12px 0 0;color:#784128;font-size:14px}
+ details{margin-top:14px;color:#3e524f}
+ summary{width:fit-content;cursor:pointer}
+ pre{max-height:18rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+ [data-petgen-action-picker]{align-self:end;margin-block:2px}
+ @media(max-width:520px){.stage{min-height:285px;padding:10px}.controls{padding:12px}.range{flex-basis:100%}}
+</style>
+<main>
+ <h1>Character preview</h1>
+ <div class="stage panel">
+  <canvas id="model" data-background="checker" tabindex="0" aria-label="Character preview"></canvas>
+  <canvas id="composition" width="1920" height="1080" hidden></canvas>
+ </div>
+ <p id="notice" role="status">Loading preview…</p>
+ <p id="render-error" role="alert" hidden></p>
+ <div class="controls panel">
+  <div id="motion-controls" class="control-row">
+   <label id="outfit-control" hidden>Outfit <select id="outfit"></select></label>
+   <label>Action <select id="action"><option value="">Source pose</option></select></label>
+   <button id="play" type="button" disabled>Play</button>
+   <label class="range">Progress <input id="seek" type="range" min="0" max="0" value="0" step="1" disabled></label>
+   <output id="time" for="seek" aria-live="off">0.0 s</output>
+  </div>
+  <div class="control-row">
+   <label class="range">View angle <input id="yaw" type="range" min="-180" max="180" step="any" value="0"></label>
+   <output id="view-angle" for="yaw" aria-live="off">0°</output>
+   <label>Size <select id="size"><option value="192">192 px</option><option value="source">Source pixels</option><option value="large">4× source</option><option value="1080p">1920 × 1080</option></select></label>
+   <label>Background <select id="background"><option value="checker">Checker</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  </div>
+ </div>
+ <details id="diagnostics"><summary>Developer details</summary><pre id="status"></pre></details>
+</main>
+<script src="expression-runtime.js"></script><script src="model-renderer.js"></script><script src="motion-runtime.js"></script><script src="transition-runtime.js"></script><script src="action-position-runtime.js"></script><script src="native-player.js"></script><script src="action-picker.js"></script><script>
+'use strict';
+const notice=document.querySelector('#notice'),status=document.querySelector('#status');
+function showNotice(message){
+ notice.textContent=message;
+ notice.hidden=!message;
+}
+function readableName(id){
+ const name=id.replace(/^(motion|dance|interaction)\./,'').replace(/[._-]/g,' ').trim();
+ return name.replace(/\b[a-z]/g,letter=>letter.toUpperCase());
+}
+window.previewReady=(async()=>{
+ const response=await fetch('model-scene.json');if(!response.ok)throw Error('model-scene.json HTTP '+response.status);
+ const combined=await response.json(),outfits=new Map(Object.entries(combined.outfitScenes??{}));
+ const url=new URL(location.href),outfitControl=document.querySelector('#outfit'),yaw=document.querySelector('#yaw');
+ yaw.value=url.searchParams.get('yaw')??yaw.value;
+ const requested=url.searchParams.get('outfit'),outfit=outfits.has(requested)?requested:combined.defaultOutfit;
+ let scene=combined;
+ if(outfits.size>1){
+  outfitControl.replaceChildren(...[...outfits.keys()].map(id=>new Option(combined.outfitLabels?.[id]??readableName(id),id)));
+  outfitControl.value=outfit;
+  outfitControl.parentElement.hidden=false;
+  if(outfit!==combined.defaultOutfit){
+   const selected=await fetch(outfits.get(outfit));
+   if(!selected.ok)throw Error('Outfit scene HTTP '+selected.status);
+   scene=await selected.json();
+  }
+ }
+ const performances=scene.performances??{},requestedAction=url.searchParams.get('action');
+ const activePerformance=Object.hasOwn(performances,requestedAction)?requestedAction:null;
+ let sceneBase=url;
+ if(activePerformance){
+  const record=performances[activePerformance],sceneURL=new URL(record.sceneURL,url);
+  const response=await fetch(sceneURL);
+  if(!response.ok)throw Error('Performance scene HTTP '+response.status);
+  scene=await response.json();
+  if(scene.sceneResourceBase!=='package-root')sceneBase=sceneURL;
+  if(record.motionURL)scene.motionURL=new URL(record.motionURL,url).href;
+ }
+ const canvas=document.querySelector('#model'),composition=document.querySelector('#composition'),action=document.querySelector('#action'),play=document.querySelector('#play'),seek=document.querySelector('#seek'),time=document.querySelector('#time');
+ const sizeControl=document.querySelector('#size'),background=document.querySelector('#background'),compositor=composition.getContext('2d');
+ const diagnostics=document.querySelector('#diagnostics'),viewAngle=document.querySelector('#view-angle'),renderError=document.querySelector('#render-error');
+ const bounds=scene.renderBounds??[0,0,...scene.imageSize],viewSize=[bounds[2]-bounds[0],bounds[3]-bounds[1]],renderSize=viewSize.map(Math.ceil);
+ const compositionScale=Math.min(composition.width/viewSize[0],composition.height/viewSize[1]);
+ const compositionActorSize=viewSize.map(value=>Math.max(1,Math.round(value*compositionScale)));
+ const checker=Object.assign(document.createElement('canvas'),{width:32,height:32}),checkerContext=checker.getContext('2d');
+ checkerContext.fillStyle='#fff';checkerContext.fillRect(0,0,32,32);
+ checkerContext.fillStyle='#ddd';checkerContext.fillRect(0,0,16,16);checkerContext.fillRect(16,16,16,16);
+ const backgrounds=new Map([['checker',compositor.createPattern(checker,'repeat')],['light','#fff'],['dark','#222']]);
+ const requestedSize=url.searchParams.get('size');
+ if([...sizeControl.options].some(option=>option.value===requestedSize))sizeControl.value=requestedSize;
+ if(backgrounds.has(url.searchParams.get('background')))background.value=url.searchParams.get('background');
+ canvas.dataset.background=background.value;
+ canvas.width=renderSize[0];canvas.height=renderSize[1];canvas.style.width=(renderSize[0]*192/scene.imageSize[0])+'px';
+ const jointWeightChannels=url.searchParams.get('jointWeights')?.split(',');
+ const renderer=await PetModelRenderer.create(canvas,scene,{baseURL:sceneBase.href,jointWeightChannels});window.modelRenderer=renderer;window.modelScene=scene;
+ let motions=null,sampler=null,motionStatus='No motionURL declared; static source pose',motionError=null;
+ if(scene.motionURL){
+  try{
+   const response=await fetch(new URL(scene.motionURL,sceneBase));if(!response.ok)throw Error('Motion HTTP '+response.status);motions=await response.json();
+   if(!motions.actions||typeof motions.actions!=='object'||Array.isArray(motions.actions))throw Error('Motion file needs actions map');
+   for(const[id,clip]of Object.entries(motions.actions)){
+    if(!Number.isFinite(clip.durationMs)||clip.durationMs<=0||typeof clip.loop!=='boolean'||!Array.isArray(clip.frames)||!clip.frames.length)throw Error('Invalid motion clip '+id);
+    let previous=-1;for(const frame of clip.frames){
+     if(!Number.isFinite(frame.timeMs)||frame.timeMs<0||frame.timeMs<=previous||frame.timeMs>clip.durationMs||!Array.isArray(frame.jointMatrices)||frame.jointMatrices.length!==scene.joint_rest.length||frame.jointMatrices.some(row=>!Array.isArray(row)||row.length!==16||row.some(x=>typeof x!=='number'||!Number.isFinite(x))))throw Error('Invalid motion frame '+id);previous=frame.timeMs;
+    }
+    if(clip.frames[0].timeMs!==0)throw Error('Motion must include phase0 '+id);
+   }
+   const local=Object.values(motions.actions).every(clip=>clip.frames.every(frame=>Array.isArray(frame.localRotations)));
+   if(local){if(!globalThis.PetMotionRuntime)throw Error('Shared motion-runtime.js required');sampler=PetMotionRuntime.create(scene,motions);motionStatus='Shared local-rotation / hierarchical FK sampler';}
+   else motionStatus='Legacy discrete fixture samples; no continuous FK claim';
+   for(const [id,clip] of Object.entries(motions.actions))action.add(new Option(clip.label||readableName(id),id));
+  }catch(error){motions=null;motionStatus='Static source pose; motion file unavailable or invalid';motionError=error.message;}
+ }
+ let positionFrames=null,positionEntry=null,actionPositions=null;
+ if(scene.positionMode==='world-stream'){
+  const entry={scene,positionStreamURL:new URL(scene.positionStreamURL,location.href).href,positionStreamSha256:scene.positionStreamSha256};
+  await PetNativePlayer.loadPositionStream(entry,'preview');positionFrames=entry.positionFrames;positionEntry=entry;
+  motionStatus='Actor-clock snapshots; '+entry.positionSampleMode+' sampling; no action playback';
+  if(entry.actionPositionClips){
+   actionPositions=entry.actionPositionClips;
+   action.replaceChildren(new Option('Source pose',''),...Object.entries(actionPositions.clips).map(([id,clip])=>new Option(clip.label||readableName(id),id)));
+   action.value=actionPositions.defaultAction;
+   motionStatus='Authored action world snapshots; isolated clip preview; action/contact gates unrun';
+   play.disabled=false;seek.disabled=false;seek.max=String(actionPositions.clips[action.value].durationMs);
+  }else{
+  action.parentElement.firstChild.textContent='Timeline ';const option=document.createElement('option');
+  option.value='position-snapshots';option.textContent='Position snapshots ('+entry.positionSampleMode+')';action.replaceChildren(option);
+  play.disabled=false;seek.disabled=false;seek.max=String(positionFrames.at(-1).timeMs);
+  }
+ }
+ const available=actionPositions?.clips??motions?.actions??{},actionIds=Object.keys(available);
+ const onDemand=id=>id&&id!=='idle'&&!id.startsWith('interaction.drag.')&&Object.hasOwn(available,id)&&
+   (available[id].playback==='on-demand'||id.startsWith('dance.')||id.startsWith('motion.'));
+ const defaultAction=actionPositions?.defaultAction??motions?.defaultAction??'idle';
+ const idle=Object.hasOwn(available,'idle')?'idle':!onDemand(defaultAction)&&Object.hasOwn(available,defaultAction)?defaultAction:'';
+ const sourcePose={jointMatrices:scene.jointMatrices,expression:{}};
+ if(actionPositions&&!idle)sourcePose.worldPositions=new Float64Array(scene.positions.flat());
+ let playing=false,once=false,elapsedMs=0,lastTimestamp=null,raf=null,rafCallbacks=0,disposed=false;
+ let liveMotion=null,actorClockMs=0;
+ let lastControlsAt=-Infinity,detailsTimer;
+ const canBridge=Boolean(sampler&&idle&&!positionFrames&&globalThis.PetTransitionRuntime);
+ const clip=(id=action.value)=>actionPositions?actionPositions.clips[id]:positionFrames&&id==='position-snapshots'?{durationMs:positionFrames.at(-1).timeMs,loop:false}:motions?.actions[id]??null;
+ function packetAt(id,current,atMs){
+  if(actionPositions&&current)return PetNativePlayer.samplePositionPacket(current.entry,atMs);
+  if(positionFrames)return PetNativePlayer.samplePositionPacket(positionEntry,atMs);
+  if(!current)return sourcePose;
+  if(sampler)return sampler.sample(id,atMs);
+  const frames=current.frames;let low=0,high=frames.length-1;while(low<high){const mid=Math.ceil((low+high)/2);if(frames[mid].timeMs<=atMs)low=mid;else high=mid-1;}
+  return {jointMatrices:frames[low].jointMatrices,expression:frames[low].expression??{}};
+ }
+ function snapshot(){return {motionStatus,motionError,action:action.value||null,playing,elapsedMs,pendingRAF:raf===null?0:1,rafCallbacks,motion:liveMotion?.status()??null,interpolation:positionEntry?.positionSampleMode??sampler?.status().interpolation??'legacy-discrete-fixture',renderer:renderer.status()};}
+ function refreshDetails(){
+  const detail=snapshot();
+  if(detail.motion?.lastBridge){
+   const {startClockMs,endClockMs}=detail.motion.lastBridge;
+   detail.motion.lastBridge={startClockMs,endClockMs};
+  }
+  status.textContent=JSON.stringify(detail,null,2);
+ }
+ function toggleDetails(){
+  clearInterval(detailsTimer);
+  if(diagnostics.open){refreshDetails();detailsTimer=setInterval(refreshDetails,500);}
+ }
+ function refreshControls(force){
+  const now=performance.now();
+  if(force||now-lastControlsAt>=100){
+   lastControlsAt=now;
+   seek.value=String(elapsedMs);
+   const duration=clip()?.durationMs;
+   const label=duration?(`${(elapsedMs/1000).toFixed(1)} / ${(duration/1000).toFixed(1)} s`):'0.0 s';
+   if(time.value!==label)time.value=label;
+  }
+ }
+ function navigatePreview(){
+  url.searchParams.set('yaw',yaw.value);
+  url.searchParams.set('size',sizeControl.value);
+  url.searchParams.set('background',background.value);
+  location.assign(url);
+ }
+ function resize(){
+  const hd=sizeControl.value==='1080p',pixels=hd?compositionActorSize:renderSize;
+  if(canvas.width!==pixels[0]||canvas.height!==pixels[1]){canvas.width=pixels[0];canvas.height=pixels[1];}
+  canvas.hidden=hd;composition.hidden=!hd;
+  const scale=sizeControl.value==='source'?1:sizeControl.value==='large'?4:192/scene.imageSize[0];
+  canvas.style.width=(renderSize[0]*scale)+'px';
+ }
+ function draw(refresh=true){
+  const pose=liveMotion?liveMotion.sample(actorClockMs):packetAt(action.value,clip(),elapsedMs);
+  const drawn=renderer.render({...pose,actionId:pose.actionId??action.value,yaw:Number(yaw.value)*Math.PI/180});
+  if(drawn&&!composition.hidden){
+   compositor.fillStyle=backgrounds.get(background.value);
+   compositor.fillRect(0,0,composition.width,composition.height);
+   const x=Math.floor((composition.width-canvas.width)/2),y=Math.floor((composition.height-canvas.height)/2);
+   compositor.drawImage(canvas,x,y);
+  }
+  refreshControls(refresh);
+  return drawn;
+ }
+ function tick(timestamp){
+  raf=null;if(disposed||!playing)return;rafCallbacks++;let current=clip();
+  if(lastTimestamp!==null){
+   const delta=timestamp-lastTimestamp;
+   if(liveMotion){
+    actorClockMs+=delta;
+    const motion=liveMotion.status();
+    if(motion.actionId===action.value){
+     elapsedMs=Math.max(0,actorClockMs-motion.actionStartMs+motion.actionPhaseOffsetMs);
+     if(once&&elapsedMs>=current.durationMs){
+      // The return bridge draws the outgoing terminal pose at its first sample.
+      liveMotion.sample(actorClockMs,idle);
+      setAction(idle);once=false;current=clip();
+     }
+    }
+   }else{
+    elapsedMs+=delta;
+    if(once&&elapsedMs>=current.durationMs){selectAction(idle);if(idle)start();draw();return;}
+   }
+   if(current.loop)elapsedMs%=current.durationMs;
+   else if(elapsedMs>=current.durationMs){elapsedMs=current.durationMs;playing=false;play.textContent='Play';}
+  }
+  lastTimestamp=timestamp;if(playing)raf=requestAnimationFrame(tick);draw(false);
+ }
+ function pause(){playing=false;lastTimestamp=null;if(raf!==null){cancelAnimationFrame(raf);raf=null;}play.textContent='Play';}
+ function setAction(id){action.value=id;elapsedMs=0;const current=clip();play.disabled=!current;seek.disabled=!current;seek.max=String(current?.durationMs??0);}
+ function selectAction(id){pause();once=false;liveMotion=null;setAction(id);}
+ function start(){const current=clip();if(!current)return;if(elapsedMs>=current.durationMs)elapsedMs=0;playing=true;lastTimestamp=null;play.textContent='Pause';if(raf===null)raf=requestAnimationFrame(tick);}
+ function startLiveMotion(id,phaseMs){
+  liveMotion=PetTransitionRuntime.create(scene,motions,{initialAction:id});
+  actorClockMs=phaseMs;
+ }
+ function startSelected(){
+  once=!activePerformance&&Boolean(idle)&&onDemand(action.value);
+  start();
+  if(once&&canBridge&&!liveMotion)startLiveMotion(action.value,elapsedMs);
+ }
+ function playAction(id){
+  if(disposed||activePerformance||!onDemand(id))throw Error('Action is unavailable for the current outfit: '+id);
+  if(canBridge){
+   if(!liveMotion){
+    const previous=clip()&&!action.value.startsWith('interaction.drag.')?action.value:idle;
+    startLiveMotion(previous,previous===action.value?elapsedMs:0);
+   }
+   liveMotion.selectAction(id,actorClockMs,{restart:true});setAction(id);
+  }else selectAction(id);
+  once=true;start();draw();
+ }
+ function captureFrame(index,{startMs=0,actionId=action.value||'idle',yawDegrees=Number(yaw.value),background:fill=background.value}={}){
+  const current=clip(actionId),timeMs=startMs+index*(1000/60);
+  if(disposed||!Number.isSafeInteger(index)||index<0||!Number.isFinite(startMs)||startMs<0||!Number.isFinite(timeMs))throw Error('Invalid capture time');
+  if(!current||!Number.isFinite(current.durationMs)||!Number.isFinite(yawDegrees)||Math.abs(yawDegrees)>180||!backgrounds.has(fill))throw Error('Invalid capture action, yaw or background');
+  selectAction(actionId);yaw.value=String(yawDegrees);background.value=fill;canvas.dataset.background=fill;
+  sizeControl.value='1080p';resize();
+  elapsedMs=current.loop?timeMs%current.durationMs:Math.min(timeMs,current.durationMs);
+  if(!draw())throw Error('Preview renderer could not draw capture frame');
+  return {index,timeMs,elapsedMs,durationMs:current.durationMs,width:composition.width,height:composition.height,dataURL:composition.toDataURL('image/png')};
+ }
+ if(activePerformance)action.options[0].textContent='Return to outfit actions';
+ for(const [id,record] of Object.entries(performances))
+  if(id!==activePerformance&&!Object.hasOwn(motions?.actions??{},id))action.add(new Option(record.label||readableName(id),id));
+ outfitControl.addEventListener('change',()=>{
+  url.searchParams.set('outfit',outfitControl.value);
+  url.searchParams.delete('action');
+  navigatePreview();
+ });
+ action.addEventListener('change',()=>{
+  const id=action.value;
+  if((activePerformance&&!id)||(Object.hasOwn(performances,id)&&id!==activePerformance)){
+   if(id)url.searchParams.set('action',id);else url.searchParams.delete('action');
+   navigatePreview();
+   return;
+  }
+  selectAction(id);draw();
+ });
+ play.addEventListener('click',()=>{
+  if(playing)pause();
+  else startSelected();
+  draw();
+ });
+ seek.addEventListener('input',()=>{
+  elapsedMs=Number(seek.value);lastTimestamp=null;liveMotion=null;
+  if(playing&&once&&canBridge)startLiveMotion(action.value,elapsedMs);
+  draw();
+ });
+ function updateViewAngle(){viewAngle.value=`${Math.round(Number(yaw.value))}°`;}
+ yaw.addEventListener('input',()=>{updateViewAngle();draw();});
+ sizeControl.addEventListener('change',()=>{resize();draw();});
+ background.addEventListener('change',()=>{canvas.dataset.background=background.value;draw();});
+ diagnostics.addEventListener('toggle',toggleDetails);
+ toggleDetails();
+ document.addEventListener('visibilitychange',()=>{lastTimestamp=null;});
+ canvas.addEventListener('webglcontextlost',()=>{
+  renderError.textContent='The graphics context was lost. Waiting for it to recover.';
+  renderError.hidden=false;
+ });
+ canvas.addEventListener('webglcontextrestored',()=>{
+  if(draw())renderError.hidden=true;
+ });
+ const timeline=positionFrames&&!actionPositions?'position-snapshots':'';
+ const configuredAction=actionIds.includes(defaultAction)?defaultAction:idle||timeline;
+ const initialAction=activePerformance??(actionIds.includes(requestedAction)||requestedAction===timeline?requestedAction:configuredAction);
+ selectAction(initialAction);
+ if(url.searchParams.get('autoplay')!=='0')startSelected();
+ if(motionError)showNotice('Could not load animations: '+motionError);
+ else if(requestedAction!==null&&initialAction!==requestedAction)showNotice('The requested action is unavailable for this outfit.');
+ else showNotice('');
+ updateViewAngle();
+ const pickerActions=()=>activePerformance?[]:actionIds.filter(onDemand).map(id=>({
+  id,label:available[id].label||readableName(id),
+ }));
+ const picker=pickerActions().length?window.PetgenActionPicker?.mount({anchor:document.querySelector('#motion-controls'),
+   scope:canvas,actions:pickerActions,play:playAction}):null;
+ window.modelPreview={snapshot,captureFrame,playAction,dispose(){pause();clearInterval(detailsTimer);disposed=true;picker?.destroy();renderer.dispose();}};window.addEventListener('pagehide',()=>window.modelPreview.dispose(),{once:true});resize();draw();return renderer.status();
+})();window.previewReady.catch(error=>{
+ showNotice('Could not load the preview: '+error.message);
+ status.textContent=error.stack;
+});
+</script></html>
