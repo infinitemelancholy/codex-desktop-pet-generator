@@ -2,7 +2,7 @@
 
 [![鲸鱼娘，点击播放待机转身](assets/showcase-poster.png)](assets/showcase-turn.mp4)
 
-[播放静音转身视频](assets/showcase-turn.mp4) · [打开交互查看器的文件](showcase.html)
+[打开在线交互展示](https://infinitemelancholy.github.io/codex-desktop-pet-generator/examples/quickstart/showcase.html) · [播放静音转身视频](assets/showcase-turn.mp4) · [离线查看器文件](showcase.html)
 
 ## 看完整角色
 
@@ -10,9 +10,9 @@
 
 ## 从正面图制作待机
 
-这个教程从同一角色的正面图、部件蒙版和眼睑素材开始，带你走一遍导入、构建、预览和视频导出。上方查看器展示的是多视角成品；下面的命令重建正面待机。
+这个教程从同一角色的正面图、部件蒙版和眼睑素材开始，带你走一遍导入、构建、预览和视频导出。上方查看器展示的是多视角成品。下面的命令重建正面待机。
 
-在 Windows 上准备 Python 3.12、Chrome 或 Edge，以及可在命令行运行的 FFmpeg 和 ffprobe。从仓库根目录执行：
+在 Windows 上准备 Python 3.12、Chrome 或 Edge，以及可在命令行运行的 FFmpeg 和 ffprobe。在仓库根目录运行以下命令。
 
 ```powershell
 python skills/codex-anime-pet/scripts/setup_models.py --core

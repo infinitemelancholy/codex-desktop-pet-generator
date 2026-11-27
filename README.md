@@ -6,15 +6,15 @@
 
 ## 先看鲸鱼娘
 
-[![鲸鱼娘待机预览，点击播放 360° 转身](examples/quickstart/assets/showcase-poster.png)](examples/quickstart/assets/showcase-turn.mp4)
+[![鲸鱼娘待机预览，点击进入互动展示](examples/quickstart/assets/showcase-poster.png)](https://infinitemelancholy.github.io/codex-desktop-pet-generator/examples/quickstart/showcase.html)
 
-[播放 8 秒转身视频](examples/quickstart/assets/showcase-turn.mp4) · [示例素材与制作教程](examples/quickstart/README.md)
+[在线试玩，切换 16 个方向](https://infinitemelancholy.github.io/codex-desktop-pet-generator/examples/quickstart/showcase.html) · [播放 8 秒转身视频](examples/quickstart/assets/showcase-turn.mp4) · [示例素材与制作教程](examples/quickstart/README.md)
 
 鲸鱼娘是随项目提供的展示角色。下载源码后，用浏览器打开 `examples/quickstart/showcase.html`，就能在连续转身和 16 个固定方向之间切换。同一段待机会从当前时刻继续播放，方便对照正脸、侧影和背面的轮廓。这个查看器可离线使用。
 
 ## 在 Windows 上运行示例
 
-准备 Python 3.12、支持 WebGL 2 的 Chrome 或 Edge，以及命令行可以找到的 `ffmpeg` 和 `ffprobe`。从本页 **Code → Download ZIP** 下载并解压源码，在含本 README 的目录打开 PowerShell，运行：
+准备 Python 3.12、支持 WebGL 2 的 Chrome 或 Edge，以及命令行可以找到的 `ffmpeg` 和 `ffprobe`。从本页 **Code → Download ZIP** 下载并解压源码，在含本 README 的目录打开 PowerShell，运行以下两条命令。
 
 ```powershell
 python skills/codex-anime-pet/scripts/setup_models.py --core
@@ -25,14 +25,14 @@ python examples/quickstart/run.py --output "$env:LOCALAPPDATA/CodexPetGenerator/
 
 ## 制作自己的桌宠
 
-在源码目录把生成器安装为本机 Codex 技能：
+在源码目录运行以下命令，把生成器安装为本机 Codex 技能。
 
 ```powershell
 $skillSource = (Resolve-Path 'skills/codex-anime-pet').Path
 python "$skillSource/scripts/install_skill.py" --source "$skillSource"
 ```
 
-在 Codex 中调用 `$codex-anime-pet`，附上角色图，告诉它你想要的外观和动作。例如：
+在 Codex 中调用 `$codex-anime-pet`，附上角色图，说明想要的外观和动作。下面是一个示例。
 
 > 用这张图做一个三头身桌宠，保留长发和外套，待机时轻轻呼吸、眨眼。再用我附的视频给她做一段舞，跳完回到待机。
 
@@ -53,7 +53,7 @@ python $pet preview --project "<项目目录>" --revision "<构建版本>"
 python $pet render-video --project "<项目目录>" --revision "<构建版本>" --output "<输出路径>.mp4"
 ```
 
-有多套服装或动作时，用 `--outfit` 和 `--action` 指定。用 `--yaw` 选择导出角度；如需原声，加上 `--audio-source "<该动作登记的原片路径>"`。仅需本地预览网址时，使用 `preview --no-open`。其余命令可通过 `python $pet --help` 查看。
+有多套服装或动作时，用 `--outfit` 和 `--action` 指定。用 `--yaw` 选择导出角度。如需原声，加上 `--audio-source "<该动作登记的原片路径>"`。仅需本地预览网址时，使用 `preview --no-open`。其余命令可通过 `python $pet --help` 查看。
 
 ## 可选模型与开发入口
 
