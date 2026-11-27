@@ -1,0 +1,66 @@
+# Codex 桌宠生成器
+
+用角色图制作一个会在桌面上呼吸、眨眼、换装和跳舞的伙伴。每个项目制作一个角色，默认一套服装、Q 版 2.5D 和自然站立待机。可以保留原画比例，也可以为同一角色添加服装或按参考视频编排单人动作。项目和导出的视频保存在本机。
+
+作者 [@infinitemelancholy](https://github.com/infinitemelancholy)。
+
+## 先看鲸鱼娘
+
+[![鲸鱼娘待机预览，点击播放 360° 转身](examples/quickstart/assets/showcase-poster.png)](examples/quickstart/assets/showcase-turn.mp4)
+
+[播放 8 秒转身视频](examples/quickstart/assets/showcase-turn.mp4) · [示例素材与制作教程](examples/quickstart/README.md)
+
+鲸鱼娘是随项目提供的展示角色。下载源码后，用浏览器打开 `examples/quickstart/showcase.html`，就能在连续转身和 16 个固定方向之间切换。同一段待机会从当前时刻继续播放，方便对照正脸、侧影和背面的轮廓。这个查看器可离线使用。
+
+## 在 Windows 上运行示例
+
+准备 Python 3.12、支持 WebGL 2 的 Chrome 或 Edge，以及命令行可以找到的 `ffmpeg` 和 `ffprobe`。从本页 **Code → Download ZIP** 下载并解压源码，在含本 README 的目录打开 PowerShell，运行：
+
+```powershell
+python skills/codex-anime-pet/scripts/setup_models.py --core
+python examples/quickstart/run.py --output "$env:LOCALAPPDATA/CodexPetGenerator/quickstart" --preview
+```
+
+第一条命令安装图像和几何处理所需的依赖。第二条用附带的鲸鱼娘正面图和分层素材生成待机，导出 1080p60 的 `idle.mp4`，再打开浏览器预览。终端会列出这次运行的项目目录和视频路径。关闭预览服务时按 **Ctrl+C**。
+
+## 制作自己的桌宠
+
+在源码目录把生成器安装为本机 Codex 技能：
+
+```powershell
+$skillSource = (Resolve-Path 'skills/codex-anime-pet').Path
+python "$skillSource/scripts/install_skill.py" --source "$skillSource"
+```
+
+在 Codex 中调用 `$codex-anime-pet`，附上角色图，告诉它你想要的外观和动作。例如：
+
+> 用这张图做一个三头身桌宠，保留长发和外套，待机时轻轻呼吸、眨眼。再用我附的视频给她做一段舞，跳完回到待机。
+
+- **角色与服装**　一张正面图即可起步。有侧面、背面或服装细节图时一并附上。想做多套服装，可以给每一套命名，并标明对应的图片。
+- **动作与声音**　附上单人动作视频或可访问的视频链接，指出要复刻的人物和片段。生成器按原片时序编排动作。导出时可选择保留原片声音。
+- **预览与安装**　先在本地预览中切换角度、服装和动作，再将选定版本安装到已有的 Codex 桌宠浮窗。安装工具会保留回滚所需的上一版。浮窗里的音符按钮可选择舞蹈，播完后角色回到待机。
+
+完整的角色制作流程见[技能使用说明](skills/codex-anime-pet/SKILL.md)，浮窗的运行条件、安装和恢复步骤见[桌面宿主指南](skills/codex-anime-pet/references/codex-target.md)。
+
+## 预览和导出已有项目
+
+将下面的项目路径、构建版本和输出路径换成自己的值。`status` 显示已有构建，`preview` 在浏览器打开指定版本，`render-video` 默认导出 1920 × 1080、60 fps 的 MP4。
+
+```powershell
+$pet = 'skills/codex-anime-pet/scripts/pet.py'
+python $pet status --project "<项目目录>"
+python $pet preview --project "<项目目录>" --revision "<构建版本>"
+python $pet render-video --project "<项目目录>" --revision "<构建版本>" --output "<输出路径>.mp4"
+```
+
+有多套服装或动作时，用 `--outfit` 和 `--action` 指定。用 `--yaw` 选择导出角度；如需原声，加上 `--audio-source "<该动作登记的原片路径>"`。仅需本地预览网址时，使用 `preview --no-open`。其余命令可通过 `python $pet --help` 查看。
+
+## 可选模型与开发入口
+
+- **图像分层**　`python skills/codex-anime-pet/scripts/setup_models.py --sam2` 安装 SAM 2。用角色图和语义描述生成部件蒙版，查看结果后可以按区域修正。[分层指南](skills/codex-anime-pet/references/segmentation.md)
+- **视频姿态**　`python skills/codex-anime-pet/scripts/setup_models.py --dwpose` 安装 DWPose。模型权重和依赖缓存在本机。视频链接导入使用 FFmpeg 和 yt-dlp，哔哩哔哩链接还需 Playwright 及本机 Chrome 或 Edge。[项目及素材指南](skills/codex-anime-pet/references/project-contract.md)
+- **源码与测试**　[命令行和构建工具](skills/codex-anime-pet/scripts/) · [浏览器与桌面播放器](skills/codex-anime-pet/assets/runtime/) · [测试](tests/) · [Windows 自动检查](.github/workflows/verify.yml)
+
+## 许可与署名
+
+生成器源码和文档采用 [MIT 许可证](LICENSE)。鲸鱼娘由 **@infinitemelancholy** 创作，展示素材的使用范围见[示例说明](examples/quickstart/README.md)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。
