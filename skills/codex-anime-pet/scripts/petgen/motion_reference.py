@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageSequence
 
+from .rig_motion import audit_observed_wrist_reach, observed_wrist_anchors, observed_wrist_bindings
 from .windows_paths import native, open_path, resolve
 
 
@@ -472,7 +473,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
             else:
                 height, width = frame.rgb.shape[:2]
                 if x1 > width or y1 > height:
-                    raise ValueError(f"Subject region exceeds decoded frame {frame.index} ({width} × {height})")
+                    raise ValueError(f"Subject region exceeds decoded frame {frame.index} ({width} 脳 {height})")
                 observation = estimator.infer(frame.rgb[y0:y1, x0:x1], allow_full_frame_inference=True)
                 observation["dimensions"] = [width, height]
                 for person in observation["observations"]:
@@ -876,6 +877,7 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
     if sample_mode not in ('hold', 'source-continuous'):
         raise ValueError('Observed motion sampleMode must be hold or source-continuous')
     continuous = sample_mode == 'source-continuous'
+    wrist_chains = observed_wrist_bindings(rig, joint_map)
     previous=None;output=[];evidence=[];samples=[]
     breaks = {}
     previous_track = None
@@ -913,6 +915,10 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         evidence.append(dict(sourceFrameId=frame['sourceFrameId'],sourcePtsMs=frame['ptsMs'],
                              detectionState=frame['detectionState'],inferenceKind=observation['inferenceKind'],
                              identityAmbiguous=identity_ambiguous))
+        if wrist_chains:
+            anchors = observed_wrist_anchors(frame, observation, wrist_chains, score_threshold)
+            if anchors:
+                evidence[-1]['observedWristAnchors'] = anchors
         if continuous and index:
             before = frames[index-1]
             disconnected = frame['ptsMs'] - before['ptsMs'] > before['durationMs'] + 1e-6
@@ -1229,6 +1235,9 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 [] if 'rootTranslations' in request else ['camera-separated-root-motion']),
             referenceInputHashPassed=True,observedMotionCompiled=True,defaultBehaviorSubstitution=False,
             supportPassed=False,collisionPassed=False,fullActionPassed=False)
+        wrist_reach = audit_observed_wrist_reach(clip, rig, mapping, model)
+        if wrist_reach is not None:
+            reports[action]['wristReachPreflight'] = wrist_reach
         if adjusted_frames:
             offsets = rig['joint_offsets']
             rest_lengths = np.linalg.norm(offsets, axis=1)

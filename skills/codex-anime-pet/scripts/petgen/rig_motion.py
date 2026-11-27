@@ -247,6 +247,165 @@ def retarget_rig_motion_document(document, rig, specification):
         'retargetEvidence':evidence}
 
 
+def observed_wrist_bindings(rig, joint_map):
+    """Resolve direct arm chains through the already-selected DWPose landmarks."""
+    names = list(rig['joint_names'])
+    parents = rig['joint_parents']
+    chains = {}
+    for side in ('left', 'right'):
+        source = [f'{side}_{part}' for part in ('shoulder', 'elbow', 'wrist')]
+        joints = [[index for index, name in enumerate(names) if joint_map.get(name) == landmark]
+                  for landmark in source]
+        if all(len(matches) == 1 for matches in joints):
+            shoulder, elbow, wrist = (indices[0] for indices in joints)
+            if parents[wrist] == elbow and parents[elbow] == shoulder:
+                chains[side] = (shoulder, elbow, wrist)
+    return chains
+
+
+def observed_wrist_anchors(frame, actor, chains, threshold):
+    """Use an explicit source head top or a conservative one-eye-span proxy.
+
+    The proxy is deliberately reported as a relative eye measurement. The
+    standard analyzer doesn't measure a skull/hair outline or palm visibility.
+    """
+    if (frame['detectionState'] != 'detected' or actor.get('identityAmbiguous')
+            or actor.get('inferenceKind') != 'detected-person'):
+        return {}
+    width, height = frame.get('width'), frame.get('height')
+    if width is None or height is None:
+        return {}
+    strong = {row['name']: (row['x'], row['y']) for row in actor['joints']
+              if row['score'] >= max(.6, threshold)
+              and 0 <= row['x'] < width and 0 <= row['y'] < height}
+    if 'head_top' in strong:
+        head_y = strong['head_top'][1]
+        kind = 'observed-head-top'
+    elif 'left_eye' in strong and 'right_eye' in strong:
+        left, right = strong['left_eye'], strong['right_eye']
+        eye_span = math.dist(left, right)
+        if eye_span < 1:
+            return {}
+        head_y = min(left[1], right[1]) - eye_span
+        kind = 'one-eye-span-above-upper-eye-proxy'
+    else:
+        return {}
+    result = {}
+    for side in chains:
+        shoulder, wrist = strong.get(f'{side}_shoulder'), strong.get(f'{side}_wrist')
+        if shoulder is not None and wrist is not None and head_y >= 0:
+            result[side] = dict(anchor=kind, sourceAnchorY=head_y, sourceWristXY=list(wrist),
+                                sourceClearancePixels=head_y - wrist[1],
+                                sourceWristAboveShoulder=wrist[1] < shoulder[1])
+    return result
+
+
+def audit_observed_wrist_reach(clip, rig, joint_map, model):
+    """Measure geometry after authored corrections, without changing a pose.
+
+    Target head triangles carry majority weight from the head branch. We use
+    the same front XY / near-positive Z convention as the visibility solver.
+    Depth checks a wrist point only, without material or other occluders.
+    """
+    from .surface_depth import rasterize_nearest_depth
+
+    chains = observed_wrist_bindings(rig, joint_map)
+    if not chains:
+        return None
+    names = list(rig['joint_names'])
+    if 'head' in names:
+        head = names.index('head')
+    else:
+        head_candidates = [i for i, name in enumerate(names)
+                           if (source := joint_map.get(name)) == 'nose'
+                           or isinstance(source, list) and set(source) == {'left_eye', 'right_eye'}]
+        head = head_candidates[0] if len(head_candidates) == 1 else None
+    availability = ('head-branch-geometry-unavailable' if model is None or head is None
+                    else 'no-elevated-wrist-samples')
+    head_mesh = None
+    geometry_checked = False
+    verified = []
+    counts = dict(observedWristSamples=0, elevatedWristSamples=0, targetMeasuredSamples=0,
+                  wristBelowHeadSamples=0, headOcclusionRiskSamples=0,
+                  fixedLengthInsufficientSamples=0)
+    lengths = np.linalg.norm(rig['joint_offsets'], axis=1)
+    review_ids = []
+    # The terminal key duplicates the final exposure; audit each source ID once.
+    for frame, evidence in zip(clip['frames'][:-1], clip['observationEvidence'], strict=True):
+        anchors = evidence.get('observedWristAnchors', {})
+        counts['observedWristSamples'] += len(anchors)
+        elevated = {side: row for side, row in anchors.items()
+                    if row['sourceWristAboveShoulder'] and row['sourceClearancePixels'] > 0}
+        counts['elevatedWristSamples'] += len(elevated)
+        if not elevated:
+            continue
+        if not geometry_checked:
+            geometry_checked = True
+            availability = 'head-branch-geometry-unavailable'
+            if model is not None and head is not None:
+                branches = np.arange(len(names)) == head
+                for index, parent in enumerate(rig['joint_parents']):
+                    if parent >= 0:
+                        branches[index] |= branches[parent]
+                ids, weights = model['skin_joints'], model['skin_weights']
+                head_vertex = (branches[ids] * weights).sum(axis=1) > .5
+                faces = model['triangles']
+                faces = faces[np.all(head_vertex[faces], axis=1)]
+                if len(faces):
+                    retained, local_faces = np.unique(faces, return_inverse=True)
+                    skin, weights = ids[retained], weights[retained, :, None]
+                    offsets = model['positions'][retained, None, :] - rig['joint_rest'][skin]
+                    head_mesh = (skin, weights, offsets, local_faces.reshape(-1, 3))
+                    availability = 'head-branch-skinned-front-geometry'
+        if head_mesh is not None:
+            skin, weights, offsets, faces = head_mesh
+            matrices = np.asarray(frame['jointMatrices']).reshape(-1, 4, 4).transpose(0, 2, 1)
+            posed = ((np.einsum('nkij,nkj->nki', matrices[skin, :3, :3], offsets)
+                      + matrices[skin, :3, 3]) * weights).sum(axis=1)
+            top = float(posed[:, 1].min())
+        for side, anchor in elevated.items():
+            shoulder, elbow, wrist = chains[side]
+            row = dict(sourceFrameId=frame['sourceFrameId'], sourcePtsMs=frame['sourcePtsMs'],
+                       targetWristJoint=str(names[wrist]), **anchor)
+            if head_mesh is not None:
+                point = matrices[wrist, :3, 3]
+                clearance = float(top - point[1])
+                head_depth = (float(rasterize_nearest_depth(posed - [*point[:2], 0.], faces, 1, 1)[0, 0])
+                              if clearance <= 0 else -math.inf)
+                best_y = matrices[shoulder, 1, 3] - lengths[elbow] - lengths[wrist]
+                shortfall = max(0., float(best_y - top))
+                behind = head_depth > point[2] + 1e-6
+                counts['targetMeasuredSamples'] += 1
+                counts['wristBelowHeadSamples'] += clearance < 0
+                counts['headOcclusionRiskSamples'] += bool(behind)
+                counts['fixedLengthInsufficientSamples'] += shortfall > 1e-6
+                if clearance >= 0:
+                    finding = 'wrist-over-head-geometry'
+                elif shortfall > 1e-6:
+                    finding = 'fixed-length-reach-shortfall'
+                elif behind:
+                    finding = 'wrist-point-behind-head-geometry'
+                else:
+                    finding = 'wrist-below-head-geometry'
+                row.update(targetHeadTopY=top, targetWristXYZ=point.tolist(),
+                           targetWristClearanceModelUnits=clearance,
+                           fixedLengthBestVerticalShortfallModelUnits=shortfall,
+                           wristPointBehindHeadGeometry=bool(behind))
+            else:
+                finding = 'target-head-geometry-unavailable'
+            row['finding'] = finding
+            if finding != 'wrist-over-head-geometry':
+                review_ids.append(frame['sourceFrameId'])
+            verified.append(row)
+    return dict(targetGeometry=availability, targetHeadJoint=str(names[head]) if head is not None else None,
+                counts={key: int(value) for key, value in counts.items()}, elevated=verified,
+                reviewSourceFrameIds=list(dict.fromkeys(review_ids)), automaticPoseChanges=False,
+                measurementStage='compiled-pose-after-authored-corrections',
+                fixedLengthShortfallScope='Rest-length upper and lower arm from the compiled shoulder position.',
+                diagnosticScope='Source wrist and projected target geometry at the listed keys. Palm visibility needs rendered evidence.',
+                nextReview='Compare flagged source IDs in the intended camera. Verify the palm and hair in the rendered view.')
+
+
 def compile_project_rig_motion_overrides(project_root, project_document, overrides, rig, *,
         character_id, outfit_id, allowed_action_ids=None):
     """Import provenance-bound 3D numeric references for explicitly named actions."""
