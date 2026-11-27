@@ -20,7 +20,7 @@ from .host_binding import read_native_health
 from .project import DATA_ROOT, SKILL_ROOT, load_project, sha256, write_json
 from .quality import installation_readiness, record_evidence
 from .runtime_bridge import NativeHostUnavailable, RuntimeBridge, inspect_host
-from .windows_paths import makedirs, native, open_path, resolve
+from .windows_paths import makedirs, native, open_path, read_text, resolve
 
 
 def _build(project, revision):
@@ -242,25 +242,39 @@ def _read(path, default=None):
     return json.loads(path.read_text('utf8')) if path.is_file() else copy.deepcopy(default)
 
 
-def _write_watch_status(session, status):
-    path = session / 'status.json'
+def _watch_status_io(operation, *args):
+    if os.name == 'nt':
+        for delay in (.02, .04, .08, .16, .20):
+            try:
+                return operation(*args)
+            except PermissionError as error:
+                # Windows readers and an atomic replacement can briefly block each other.
+                if getattr(error, 'winerror', None) not in (None, 5, 32, 33):
+                    raise
+                time.sleep(delay)
+    return operation(*args)
+
+
+def _read_watch_status(session):
     try:
-        write_json(path, status)
-    except PermissionError:
-        # A concurrent Windows status reader can briefly block replacement.
-        time.sleep(.02)
-        write_json(path, status)
+        return json.loads(_watch_status_io(read_text, session / 'status.json'))
+    except FileNotFoundError:
+        return {}
+
+
+def _write_watch_status(session, status):
+    _watch_status_io(write_json, session / 'status.json', status)
 
 
 def _stop_watch(session):
     session = Path(session)
-    status = _read(session / 'status.json', {})
+    status = _read_watch_status(session)
     if status.get('state') in ('stopped', 'failed'):
         return
     (session / 'stop.request').touch()
     deadline = time.monotonic()+8
     while time.monotonic() < deadline:
-        status = _read(session / 'status.json', {})
+        status = _read_watch_status(session)
         if status.get('state') in ('stopped', 'failed'):
             return
         time.sleep(.1)
@@ -293,7 +307,7 @@ def _start_watch(session, *, initial_target_id=None):
         log.close()
     deadline = time.monotonic()+20
     while time.monotonic() < deadline:
-        status = _read(session / 'status.json', {})
+        status = _read_watch_status(session)
         if status.get('state') == 'ready':
             return status
         if status.get('state') == 'failed' or process.poll() is not None:

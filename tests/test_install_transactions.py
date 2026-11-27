@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from threading import Timer
 import unittest
 from unittest.mock import patch
 
@@ -279,3 +280,24 @@ class InstallTransactionTest(unittest.TestCase):
             ('opened', 'first'), ('closed', 'first'), ('rejected', 'second'), ('opened', 'first'),
             ('closed', 'first'), ('rejected', 'first'), ('opened', 'first'), ('closed', 'first'),
         ])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing semantics')
+    def test_rollback_waits_for_windows_status_handle(self):
+        import _winapi
+
+        first = self.install('first')
+        session = Path(first['sessionRoot'])
+        status = session / 'status.json'
+        handle = _winapi.CreateFile(str(status), _winapi.GENERIC_READ, 0, 0,
+                                    _winapi.OPEN_EXISTING, 0, 0)
+        release = Timer(.22, _winapi.CloseHandle, (handle,))
+        release.start()
+        try:
+            self.execute('rollback', 'first')
+        finally:
+            release.join()
+        self.assertEqual(self.load(status)['state'], 'stopped')
+        self.assertFalse(self.registry.exists())
+        self.assertEqual((self.project / 'project.json').read_bytes(), self.initial_project)
+        self.assertEqual([process.wait(timeout=5) for process in self.processes], [0])
+        self.assert_lifecycle([('opened', 'first'), ('closed', 'first')])
