@@ -205,7 +205,12 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
     instructions = {
         "canonical": "Create one complete identity reference in the selected style. Keep the supplied face, hair, clothing and accessories. Do not reuse rejected art.",
         "missing-surfaces": "Create matching side/back/occluded surfaces of this exact character and outfit. Keep front identity unchanged. Identify each view; do not copy front artwork onto the back.",
-        "semantics": "Inspect the actual reference. Describe normalized semantic part masks, joint hierarchy and accessory chains in source image coordinates. For visible eyes, register eye apertures and sample the surrounding skin from this same outfit so blink can close the existing eye paint. Record uncertainty and review the actual eye closure.",
+        "semantics": ("Inspect the actual reference. Describe semantic part masks, joint hierarchy and accessory chains. "
+                      "For joints on a clearly visible, separately segmented part, reuse a part-relative position "
+                      "{part: partId, at: [fractionAcrossRow, fractionDownPart, normalizedDepth]}. "
+                      "Use reviewed image-space XYZ for hidden joints or parts without a clear cross-section. "
+                      "For visible eyes, register eye apertures and sample the surrounding skin from this outfit "
+                      "so blink can close the existing eye paint. Record uncertainty and review the eye closure."),
         "motion": "Reproduce the user-selected subject and action in the imported reference, keeping source frame timing and noting cuts, occlusions and uncertain poses. Return petgen-motion-reference-v1 observations or a petgen-rig-motion-clip-v1 fixed-rig clip. Bind the attached result through descriptor.motionOverrides or descriptor.rigMotionOverrides using the user-selected action. Review continuous playback, contact and collision against the reference before installation.",
     }
     instruction = instructions[kind]

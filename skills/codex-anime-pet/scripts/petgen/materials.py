@@ -6,19 +6,89 @@ References are source IDs, including rejected ancestors in the same registry.
 Synthesized directional samples can be stabilized before atlas registration.
 """
 import hashlib
+from io import BytesIO
 from numbers import Integral
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
+from .surface_depth import rasterize_nearest_depth
+from .windows_paths import open_path
 
-def apply_directional_patches(atlas, patches, descriptor_dir):
-    """Copy reviewed RGBA pixels into the final atlas in declaration order."""
+
+def _patch_owner_labels(record, descriptor_dir, shape):
+    if not isinstance(record, dict):
+        raise ValueError('Directional patch owner labels require a URL and SHA-256')
+    url = record.get('url')
+    if not isinstance(url, str) or not url or Path(url).is_absolute():
+        raise ValueError('Directional patch owner URL must be descriptor-relative')
+    with open_path(descriptor_dir / url, 'rb') as source:
+        content = source.read()
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != record.get('sha256'):
+        raise ValueError('Directional patch owner map hash mismatch: ' + url)
+    labels = np.load(BytesIO(content), allow_pickle=False)
+    if not isinstance(labels, np.ndarray) or labels.dtype.kind not in 'iu' or labels.shape != shape:
+        raise ValueError('Directional patch owner map requires an atlas-sized integer NPY array')
+    if labels.dtype.kind == 'i' and np.any(labels < -1):
+        raise ValueError('Use 0 or -1 for unknown directional patch ownership')
+    return labels, digest
+
+
+def _rest_patch_owners(active, registration):
+    if registration is None:
+        raise ValueError('Rest-mesh ownership requires a registered directional chart')
+    mesh, image_width, binding = registration
+    width, height = binding['tileSize']
+    columns = binding['columns']
+    samples = binding['sampleCount']
+    x0, y0, x1, y1 = binding['projectionBounds']
+    center = (image_width - 1.) / 2.
+    positions = mesh['positions']
+    x, z = positions[:, 0] - center, positions[:, 2]
+    y = (positions[:, 1] + .5 - y0) * height / (y1 - y0) - .5
+    faces = mesh['triangles']
+    owners = mesh['face_owners']
+    excluded = set(binding.get('excludeOwners', ()))
+    groups = [(owner, faces[owners == owner]) for owner in sorted(set(owners) - excluded)]
+    expected = np.full(active.shape, -1, dtype=np.int64)
+    for index in range(samples):
+        row, col = divmod(index, columns)
+        tile = np.s_[row * height:(row + 1) * height, col * width:(col + 1) * width]
+        if not active[tile].any():
+            continue
+        angle = -2. * np.pi * index / samples
+        c, s = np.cos(angle), np.sin(angle)
+        u = (center + c * x + s * z + .5 - x0) * width / (x1 - x0) - .5
+        points = np.column_stack((u, y, -s * x + c * z))
+        front = np.full((height, width), -np.inf)
+        labels = expected[tile]
+        for owner, triangles in groups:
+            depth = rasterize_nearest_depth(points, triangles, width, height)
+            present = np.isfinite(depth)
+            tied = present & (depth >= front - 1e-6) & (depth <= front + 1e-6)
+            labels[tied] = -1
+            labels[present & (depth > front + 1e-6)] = owner if owner > 0 else -1
+            np.maximum(front, depth, out=front)
+    return expected
+
+
+def apply_directional_patches(atlas, patches, descriptor_dir, *, rest_registration=None):
+    """Copy reviewed RGBA pixels in declaration order and report opted-in ownership.
+
+    An ownership record uses source and target label maps ({url, sha256}).
+    Target can be "rest-mesh" for the registered rest/view basis and neutral
+    tile rows. Zero (e.g. unassigned segmentation pixels) and -1 are unknown.
+    Policy "isolate" skips contested pixels; the default rejects the patch.
+    Clearing a visible texel requires matching ownership unless allowMatteEdits
+    explicitly permits clearing within the reviewed patch mask.
+    """
     if not isinstance(patches, list) or not patches:
         raise ValueError('Directional reviewedPatches must be a nonempty list')
     size = (atlas.shape[1], atlas.shape[0])
-    for patch in patches:
+    reports = []
+    for index, patch in enumerate(patches):
         if not isinstance(patch, dict):
             raise ValueError('A directional patch needs textureURL and maskURL')
         paths = [patch.get(key) for key in ('textureURL', 'maskURL')]
@@ -30,7 +100,49 @@ def apply_directional_patches(atlas, patches, descriptor_dir):
             coverage = np.asarray(mask)
             if np.any((coverage != 0) & (coverage != 255)):
                 raise ValueError('Directional patch mask must contain only 0 and 255')
-            np.copyto(atlas, np.asarray(paint), where=(coverage == 255)[..., None])
+            pixels = np.asarray(paint)
+            copy = coverage == 255
+            if 'ownership' in patch:
+                ownership = patch['ownership']
+                if not isinstance(ownership, dict) or ownership.get('policy', 'reject') not in ('reject', 'isolate'):
+                    raise ValueError('Directional patch ownership policy must be reject or isolate')
+                policy = ownership.get('policy', 'reject')
+                allow_matte = ownership.get('allowMatteEdits', False)
+                if type(allow_matte) is not bool:
+                    raise ValueError('Directional patch allowMatteEdits must be boolean')
+                matte_edit = copy & (pixels[..., 3] == 0) & (atlas[..., 3] > 0)
+                labeled = copy & (pixels[..., 3] > 0)
+                if not allow_matte:
+                    labeled |= matte_edit
+                source, source_hash = _patch_owner_labels(ownership.get('source'), descriptor_dir, copy.shape)
+                target = ownership.get('target')
+                if target == 'rest-mesh':
+                    expected = _rest_patch_owners(labeled, rest_registration)
+                    target_description = 'rest-mesh'
+                else:
+                    expected, target_description = _patch_owner_labels(target, descriptor_dir, copy.shape)
+                unknown = labeled & ((source <= 0) | (expected <= 0))
+                conflict = labeled & ~unknown & (source != expected)
+                blocked = unknown | conflict
+                report = dict(patch=index, policy=policy, sourceSha256=source_hash, target=target_description,
+                              checkedPixels=int(labeled.sum()), unknownPixels=int(unknown.sum()),
+                              conflictingPixels=int(conflict.sum()))
+                if np.any(blocked):
+                    y, x = np.unravel_index(np.argmax(blocked), copy.shape)
+                    report['firstBlocked'] = dict(x=int(x), y=int(y), sourceOwner=int(source[y, x]),
+                                                  targetOwner=int(expected[y, x]))
+                    if policy == 'reject':
+                        raise ValueError(f'Directional patch {index} ownership rejected: '
+                                         f"{report['conflictingPixels']} conflicting, {report['unknownPixels']} unknown; "
+                                         f"first at ({x}, {y}), source {source[y, x]}, target {expected[y, x]}")
+                    ys, xs = (np.flatnonzero(blocked.any(axis)) for axis in (1, 0))
+                    report['blockedBounds'] = [int(xs[0]), int(ys[0]), int(xs[-1])+1, int(ys[-1])+1]
+                copy &= ~blocked
+                report['appliedPixels'] = int(copy.sum())
+                report['appliedMattePixels'] = int((copy & matte_edit).sum())
+                reports.append(report)
+            np.copyto(atlas, pixels, where=copy[..., None])
+    return reports
 
 
 def stabilize_directional_paint(atlas, tile_size, columns, sample_count, source_samples,

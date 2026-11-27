@@ -17,6 +17,31 @@ from petgen.semantics import parse_descriptor
 
 
 class SegmentationTest(unittest.TestCase):
+    def test_relative_joint_follows_one_visible_cross_section(self):
+        part = dict(id="limb", name="Limb", kind="limb", owner=7, box=[0, 0, 1, 1],
+                    positivePoints=[[.5, .5]])
+        anchor = {"part": "limb", "at": [.5, .5, .1]}
+        descriptor = dict(imageSize=[16, 12], parts=[part],
+                          joints=[dict(name="joint", position=anchor)])
+        proposal = parse_descriptor(descriptor)['jointPixels'][0]
+        self.assertEqual(proposal['basis'], 'prompt-box')
+        for top, left, width in [(1, 2, 3), (5, 5, 6)]:
+            owners = np.zeros((12, 16), dtype=np.int32)
+            owners[0, 0] = 7
+            alpha = np.full_like(owners, 255)
+            alpha[0, 0] = 0
+            for offset in range(5):
+                start = left + offset
+                owners[top + offset, start:start + width] = 7
+            joint = parse_descriptor(descriptor, owner_mask=owners, source_alpha=alpha)['jointPixels'][0]
+            self.assertEqual(joint['basis'], 'visible-part-row')
+            np.testing.assert_allclose(joint['position'], [left + 2 + (width - 1) / 2, top + 2, 1.2])
+            alpha[top + 2, left + 3] = 0
+            with self.assertRaisesRegex(ValueError, 'ambiguous or occluded'):
+                parse_descriptor(descriptor, owner_mask=owners, source_alpha=alpha)
+        with self.assertRaisesRegex(ValueError, 'no visible pixels'):
+            parse_descriptor(descriptor, owner_mask=np.zeros_like(owners))
+
     def test_overlap_remains_unassigned_and_can_bind_explicitly(self):
         rgba = np.full((1, 5, 4), 255, dtype=np.uint8)
         rgba[0, 0, 3] = 0

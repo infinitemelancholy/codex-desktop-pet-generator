@@ -364,6 +364,112 @@ def _unknown_region_weights(mesh, ids, weights, joint_count, regions):
     return selected, result
 
 
+def reconcile_material_seams(mesh, rig, specification=(), *, same_owner=False):
+    """Share skin weights across connected material corners without welding their UVs.
+
+    Rebinding may split the skin along a common physical edge. Same-owner
+    reconciliation joins confirmed positive face owners. Explicit groups
+    join their different owners and may select endpoints with a rest-space
+    XYZ box. A group including inferred owner 0 requires such a box.
+    """
+    if not isinstance(specification, (list, tuple)):
+        raise ValueError('materialSkinSeams requires a list of registered owner groups')
+    groups = []
+    for group in specification:
+        if not isinstance(group, dict) or group.keys() - {'owners', 'bounds'}:
+            raise ValueError('A material skin seam requires owners and optional rest XYZ bounds')
+        owners = group.get('owners')
+        if (not isinstance(owners, list) or len(owners) < 2
+                or any(type(owner) is not int or owner < 0 for owner in owners)
+                or len(set(owners)) != len(owners)):
+            raise ValueError('A material skin seam requires distinct nonnegative face owners')
+        bounds = np.asarray(group['bounds'], float) if 'bounds' in group else None
+        if bounds is None and 0 in owners:
+            raise ValueError('A material skin seam containing owner 0 requires rest XYZ bounds')
+        if bounds is not None and (bounds.shape != (2, 3) or not np.isfinite(bounds).all()
+                                   or np.any(bounds[0] > bounds[1])):
+            raise ValueError('Material skin seam bounds require finite ordered rest XYZ corners')
+        groups.append((owners, bounds))
+
+    grid = mesh.get('shared_grid_ids')
+    if grid is None:
+        if groups:
+            raise ValueError('materialSkinSeams requires registered shared mesh topology')
+        return rig
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    faces, owner, positions = (mesh[key] for key in ('triangles', 'face_owners', 'positions'))
+    corners = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+    physical = grid[corners]
+    keys = np.sort(physical, axis=1)
+    order = np.lexsort((keys[:, 1], keys[:, 0]))
+    sorted_keys = keys[order]
+    breaks = np.r_[0, 1 + np.flatnonzero(np.any(sorted_keys[1:] != sorted_keys[:-1], axis=1)), len(order)]
+    paired = breaks[:-1][np.diff(breaks) == 2]
+    left, right = order[paired], order[paired + 1]
+    # Oppositely oriented edges with two different third vertices distinguish
+    # an actual common edge from a duplicated face or non-manifold contact.
+    opposite = np.all(physical[left] == physical[right, ::-1], axis=1)
+    third_left = grid[faces[left // 3, (left + 2) % 3]]
+    third_right = grid[faces[right // 3, (right + 2) % 3]]
+    manifold = opposite & (keys[left, 0] != keys[left, 1]) & (third_left != third_right)
+    left, right = left[manifold], right[manifold]
+    left_owner, right_owner = owner[left // 3], owner[right // 3]
+    first, second = corners[left], corners[right, ::-1]
+    same_position = np.all(positions[first] == positions[second], axis=-1)
+    distinct = (first != second) & same_position
+    selected = np.zeros(first.shape, dtype=bool)
+    activated = np.zeros(first.shape, dtype=bool)
+    if same_owner:
+        known = mesh.get('semantic_known_faces', owner > 0)
+        auto = (left_owner == right_owner) & (left_owner > 0) & known[left // 3] & known[right // 3]
+        activated |= auto[:, None] & distinct
+    for owners, bounds in groups:
+        eligible = np.isin(left_owner, owners) & np.isin(right_owner, owners)
+        included = eligible[:, None] & same_position
+        if bounds is not None:
+            included &= np.all((positions[first] >= bounds[0]) & (positions[first] <= bounds[1]), axis=-1)
+        cross = included & (left_owner != right_owner)[:, None]
+        found = cross.any(axis=1)
+        if set(np.r_[left_owner[found], right_owner[found]]) != set(owners):
+            raise ValueError('Registered material skin seam owners do not share edges within the selected bounds')
+        # An authorized cross-owner edge also carries its adjoining material
+        # corners around each endpoint. Other fans at the same point stay split.
+        selected |= included & distinct
+        activated |= cross
+    selected |= activated & distinct
+
+    a, b = first[selected], second[selected]
+    ids, weights = rig['skin_joints'], rig['skin_weights']
+    differs = np.any((ids[a] != ids[b]) | (weights[a] != weights[b]), axis=1)
+    if not differs.any():
+        return rig
+    involved = np.isin(grid[a], grid[a[differs]])
+    vertices, links = np.unique(np.r_[a[involved], b[involved]], return_inverse=True)
+    first_link, second_link = np.split(links, 2)
+    graph = coo_matrix((np.ones(len(first_link)), (first_link, second_link)), shape=(len(vertices), len(vertices)))
+    component_count, labels = connected_components(graph, directed=False)
+    active_components = np.zeros(component_count, dtype=bool)
+    active_components[labels[np.isin(vertices, first[activated])]] = True
+    grouped = np.argsort(labels, kind='stable')
+    breaks = 1 + np.flatnonzero(np.diff(labels[grouped]))
+    result_ids, result_weights = ids.copy(), weights.copy()
+    for component in np.split(grouped, breaks):
+        if not active_components[labels[component[0]]]:
+            continue
+        component = vertices[component]
+        if (ids[component] == ids[component[0]]).all() and (weights[component] == weights[component[0]]).all():
+            continue
+        distribution = np.bincount(ids[component].ravel(), weights=weights[component].ravel(),
+                                   minlength=len(rig['joint_names']))
+        joints = np.argsort(-distribution, kind='stable')[:ids.shape[1]]
+        influence = distribution[joints]
+        result_ids[component] = joints
+        result_weights[component] = influence / influence.sum()
+    return {**rig, 'skin_joints': result_ids, 'skin_weights': result_weights}
+
+
 def _sewn_weights(mesh, ids, weights, joint_count, pairs, rings):
     """Constrain only declared same-source seams, with harmonic neighborhood.
 

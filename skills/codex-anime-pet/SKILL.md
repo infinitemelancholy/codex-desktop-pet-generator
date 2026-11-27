@@ -15,6 +15,12 @@ Use `scripts/pet.py` as the local command entrypoint. Resolve it relative to thi
 
 After reviewing the semantic descriptor, use `segment` with the registered image and SAM 2 to create an owner mask. Review its PNG and its unknown and overlapping areas before passing the NPY to `build --owner-mask`. Use the source-matched correction format for reviewed edits. See [segmentation.md](references/segmentation.md).
 
+For a joint on an individually segmented limb in a compatible rest pose, use
+the part-relative joint format in the segmentation guide. Reuse that template
+across characters. The build fits the joint to the current visible mask and
+reports its resolved coordinates. Use observed image-space joints for hidden
+or overlapping limbs.
+
 Use `preview` for a local browser view or `preview --no-open` to serve the same URL for a separate viewer. For a source-timed dance, `render-video --audio-source <original-media>` uses the registered source clock to keep the sound in sync. Use `check --require installable` before installing and `check --require accepted` when reporting the character's final recorded acceptance.
 
 For a continuation, run `status` first and use its saved inputs, completed requests, failed scope, and next action. See [project-contract.md](references/project-contract.md) for recovery and dependency rules.
@@ -52,6 +58,11 @@ For a new character with a directional atlas, the builder measures the
 displacement between adjacent drawings automatically. Review the actual
 desktop turn between registered views, especially where one side of a face
 or garment disappears. Correct misdrawn overlaps in the source tiles.
+When repainting a garment from a layered view, carry the donor's semantic
+labels through its atlas registration. Use ownership-checked patches to
+keep hair, skin and accessories on the surfaces they belong to. For video
+motions with mapped arms, use `wristReachPreflight` in the motion reference
+report to find source frames to render and inspect.
 
 Use `render-video --project <directory> --revision <revision> --output
 <video.mp4>` for the default idle as a 1920 × 1080 MP4 at 60 fps. For an

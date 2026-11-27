@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 
 
-def parse_descriptor(descriptor, *, image_size=None):
+def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alpha=None):
     """Validate one observation boundary and return JSON-serializable inputs.
 
     ``imageSize`` is [width,height]. Normalized XY uses image edges: normalized
@@ -20,8 +20,10 @@ def parse_descriptor(descriptor, *, image_size=None):
 
     Parts accept arbitrary names/kinds, positive integer owners and optional
     JSON metadata such as color; no character-specific anatomy is imposed.
-    Joints retain their normalized representation for rig.build_rig. A joint
-    may explicitly include owner 0 to bind unassigned visible pixels.
+    Joints resolve to normalized coordinates for rig.build_rig. A part-relative
+    joint uses visible pixel centers when the owner mask is supplied and the
+    part's prompt box for a pre-segmentation proposal. A joint may explicitly
+    include owner 0 to bind unassigned visible pixels.
     """
     if not isinstance(descriptor, dict):
         raise ValueError('Semantic descriptor must be an object')
@@ -89,6 +91,45 @@ def parse_descriptor(descriptor, *, image_size=None):
         prompts.append(dict(id=identity, owner=owner, box=pixel_box,
                             points=click_pixels, labels=[1]*len(positive)+[0]*len(negative)))
 
+    part_by_id = {part['id']: part for part in parsed_parts}
+    occupied_rows = {}
+
+    def fit_joint(name, anchor):
+        part_id = anchor.get('part')
+        if not isinstance(part_id, str) or part_id not in part_by_id:
+            raise ValueError(f'{name}.position.part needs a declared part ID')
+        x, y, depth = vector(anchor.get('at'), 3, f'{name}.position.at')
+        part = part_by_id[part_id]
+        if owner_mask is None:
+            left, top, right, bottom = part['box']
+            return [left+x*(right-left), top+y*(bottom-top), depth], 'prompt-box'
+        import numpy as np
+
+        if not occupied_rows:
+            if owner_mask.shape != (height, width) or owner_mask.dtype.kind not in 'ui':
+                raise ValueError('Joint fitting requires source-sized integer owners')
+            if source_alpha is not None and source_alpha.shape != owner_mask.shape:
+                raise ValueError('Joint fitting requires source-sized alpha')
+        owner = part['owner']
+        if owner not in occupied_rows:
+            selected = owner_mask == owner
+            if source_alpha is not None:
+                selected &= source_alpha > 0
+            occupied_rows[owner] = np.flatnonzero(selected.any(axis=1))
+        rows = occupied_rows[owner]
+        if not len(rows):
+            raise ValueError(f'{name}: no visible pixels for part {part_id}')
+        row = int(round(rows[0] + y * (rows[-1] - rows[0])))
+        selected_row = owner_mask[row] == owner
+        if source_alpha is not None:
+            selected_row &= source_alpha[row] > 0
+        cols = np.flatnonzero(selected_row)
+        if not len(cols) or np.any(np.diff(cols) != 1):
+            raise ValueError(f'{name}: ambiguous or occluded row of {part_id}; '
+                             'use a reviewed image-space joint position')
+        col = cols[0] + x * (cols[-1] - cols[0])
+        return [float((col + .5)/width), (row + .5)/height, depth], 'visible-part-row'
+
     names, parsed_joints, joint_pixels = set(), [], []
     for joint in joints:
         if not isinstance(joint, dict):
@@ -98,7 +139,12 @@ def parse_descriptor(descriptor, *, image_size=None):
             raise ValueError('Joints require unique nonempty names')
         if parent is not None and (not isinstance(parent, str) or parent not in names):
             raise ValueError('Joint parents must precede their children')
-        position = vector(joint.get('position'), 3, f'{name}.position')
+        position = joint.get('position')
+        basis = None
+        if isinstance(position, dict):
+            position, basis = fit_joint(name, position)
+        else:
+            position = vector(position, 3, f'{name}.position')
         allowed = joint.get('owners')
         if allowed is not None and (not isinstance(allowed, list) or not allowed
                 or any(type(owner) is not int or (owner != 0 and owner not in owners) for owner in allowed)
@@ -109,6 +155,8 @@ def parse_descriptor(descriptor, *, image_size=None):
         parsed_joints.append(parsed)
         joint_pixels.append(dict(name=name, parent=parent,
                                  position=pixel(position)+[position[2]*min(width, height)]))
+        if basis:
+            joint_pixels[-1].update(part=joint['position']['part'], basis=basis)
         names.add(name)
 
     result = dict(imageSize=list(size), parts=parsed_parts, samPrompts=prompts,

@@ -22,8 +22,8 @@ from .part_binding import bind_surface_parts
 from .position_streams import ACTION_SCHEMA, load_position_stream
 from .project import SKILL_ROOT, load_project, primary_character, sha256, write_json
 from .quality import create_ledger, summarize, apply_capabilities
-from .rig import build_rig
-from .semantics import load_descriptor
+from .rig import build_rig, reconcile_material_seams
+from .semantics import parse_descriptor
 from .support import solve_support
 from .surface_depth import bake_surface_depth
 from .transitions import DRAG_HOLD, DRAG_RELEASE
@@ -104,9 +104,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         raise ValueError("Rejected or unreviewed generated art cannot become a model source")
     with Image.open(native(root / source["path"])) as image:
         pixels = np.array(image.convert("RGBA"), dtype=np.uint8)
-    descriptor = load_descriptor(descriptor_path, image_size=(pixels.shape[1], pixels.shape[0]))
     raw_descriptor = json.loads(Path(descriptor_path).read_text("utf8"))
     owners = np.load(owner_mask_path, allow_pickle=False)
+    descriptor = parse_descriptor(raw_descriptor, image_size=(pixels.shape[1], pixels.shape[0]),
+                                  owner_mask=owners if frozen_model is None else None,
+                                  source_alpha=pixels[:, :, 3])
     view_report = None
     frozen_header = None
     frozen_sha = None
@@ -169,6 +171,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         if position_stream is not None:
             raise ValueError('surfacePartBindings requires rig motion, not a frozen world-position stream')
         rig = bind_surface_parts(mesh, rig, raw_descriptor['surfacePartBindings'])
+    if surface_part_bindings or 'materialSkinSeams' in raw_descriptor:
+        if position_stream is not None:
+            raise ValueError('materialSkinSeams requires rig motion, not a frozen world-position stream')
+        rig = reconcile_material_seams(mesh, rig, raw_descriptor.get('materialSkinSeams', []),
+                                       same_owner=surface_part_bindings)
     stream = None
     action_stream = False
     if position_stream is not None:
@@ -516,7 +523,10 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                 if hidden_eyes is not None:
                     copy_hidden_eye_paint(angular_pixels, directional_paint, hidden_eyes)
                 if patches is not None:
-                    apply_directional_patches(angular_pixels, patches, Path(descriptor_path).parent)
+                    ownership = apply_directional_patches(angular_pixels, patches, Path(descriptor_path).parent,
+                        rest_registration=(mesh, pixels.shape[1], directional_paint))
+                    if ownership:
+                        write_json(target / 'directional-ownership-report.json', dict(patches=ownership))
                 if raised_source is not None:
                     with Image.open(raised_source) as alternate:
                         width = tile_size[0] * columns
@@ -974,6 +984,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                       defaultMotionSampleRate=library.get('sampleRate'),
                       positionStreamActions=list(stream['actions']) if action_stream else [],
                       fullActionPassed=False, nativeVisualPassed=False, installed=False)
+        fitted = [joint for joint in descriptor['jointPixels'] if joint.get('basis') == 'visible-part-row']
+        if fitted:
+            report['partFittedJoints'] = fitted
         write_json(target / "build-report.json", report)
         write_json(target / "support-report.json", dict(conditioned=bool(support_legs),
                    failures=support_failures, meshSoleContactPassed=False, collisionPassed=False))

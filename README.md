@@ -42,6 +42,8 @@ python "$skillSource/scripts/install_skill.py" --source "$skillSource"
 
 完整的角色制作流程见[技能使用说明](skills/codex-anime-pet/SKILL.md)，浮窗的运行条件、安装和恢复步骤见[桌面宿主指南](skills/codex-anime-pet/references/codex-target.md)。
 
+同一份骨架模板可以按角色的分层蒙版定位关节。生成器也能按部件归属检查补画的贴图，避免把头发或配饰一起画进衣服。自己的角色图、拟合后的骨架和贴图都保存在本机。[分层与骨位拟合](skills/codex-anime-pet/references/segmentation.md)
+
 ## 预览和导出已有项目
 
 将下面的项目路径、构建版本和输出路径换成自己的值。`status` 显示已有构建，`preview` 在浏览器打开指定版本，`render-video` 默认导出 1920 × 1080、60 fps 的 MP4。

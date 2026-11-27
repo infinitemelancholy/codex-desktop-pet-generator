@@ -77,6 +77,24 @@ Transparent pixels, unclaimed visible pixels and overlapping claims all store
 the source, descriptor, model, mask and review hashes. The stage uses source
 alpha as its visible support and leaves hidden surfaces to later build stages.
 
+## Fit joints to the reviewed mask
+
+A rig template can anchor a joint to a named part. For example,
+`"position": {"part": "left-forearm", "at": [0.5, 0.95, 0.02]}` places a
+wrist near the lower end of a visible forearm in a resting, arm-down pose.
+The first fraction runs left to right across that part on the chosen row.
+The second runs top to bottom between its first and last visible pixel rows.
+The third uses the same depth units as an ordinary joint. Each fresh
+`build` measures the supplied mask and reports the resolved pixel
+coordinates in `build-report.json` under `partFittedJoints`.
+
+Use the same fractions across characters with the same rest orientation,
+adjusting the part selection when the pose or costume changes. Before
+segmentation the part box gives only a preview. If a hand is behind a
+garment or the selected row crosses two disconnected pieces, use an
+observed image-space `[x, y, z]` or correct the segmentation. A build
+using `--model` preserves the registered rest skeleton.
+
 ## Refine a difficult prediction
 
 Review the existing overlay and add positive clicks on missed parts or negative

@@ -292,6 +292,29 @@ pixel. Apply the mask to the intended view and expression rows. The build
 applies patches in list order after stabilization and hidden-eye processing,
 then stores the finished texture in the frozen recipe.
 
+For a donor image containing overlapping parts, supply its aligned semantic
+labels in the patch's `ownership.source`, with the relative NPY `url` and
+`sha256`. Register the labels using the same transform and nearest-neighbor
+sampling. Set `ownership.target` to `"rest-mesh"` to project face owners into
+the registered neutral tiles. For expression strips, use an aligned target
+label map in the same format. Keep the donor's labels with its image. An incorrect label
+can authorize an incorrect write. The default `reject` policy reports the
+first conflict. With `"policy": "isolate"`, the compiler preserves the
+existing atlas in disputed regions and writes `directional-ownership-report.json`.
+Positive labels identify known owners. Zero and −1 are unknown. Clearing
+existing paint also checks ownership unless the registered patch explicitly
+sets `allowMatteEdits` inside `ownership`. For a view whose visible layers
+differ from the rest mesh, register its visible target labels.
+Use the report to locate materials that need another source or a corrected mask.
+
+When `surfacePartBindings` splits corners along a shared mesh edge, the
+compiler reconciles the skin weights of adjacent corners belonging to the
+same known face owner. For an actual seam joining differently labeled parts,
+`"materialSkinSeams": [{"owners": [2, 3]}]` registers their shared edges.
+Use optional `bounds` in rest XYZ coordinates to limit the registration.
+Include bounds when registering owner zero. Layers which only overlap in
+the camera view can keep moving independently.
+
 For an eye, hair edge, or clothing detail that appears twice between
 registered views, use `python -m petgen.turn_paint recipe.json --texture
 patch.png --mask mask.png` from the skill's `scripts` directory. The recipe
@@ -364,6 +387,12 @@ It fits reachable wrist positions for outward gestures and preserves
 source hand-to-face contacts. To fit against the current outfit during
 each build, put the binding in the action's `wristClearance` field. The
 compiler uses that action's selected actors and original timestamps.
+For a mapped shoulder–elbow–wrist chain, builds also record
+`wristReachPreflight` in the motion reference report. It compares reliable
+high-wrist observations to the final posed head geometry. A registered
+source head top takes precedence over the eye-distance estimate. Inspect
+the listed source frame IDs at the intended camera angles to check the
+whole palm and cuffs against the hair.
 An optional `additionalViewYawDegrees` list adds reviewed camera
 angles, for example `[-22.5, 22.5]`. Angles are finite and each must
 select a different view after wrapping full turns. The front view keeps its score
