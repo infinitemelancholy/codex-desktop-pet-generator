@@ -267,29 +267,124 @@ def _prefer_opaque_front_charts(hull, views, front_index):
         weak = ~_owned_chart_footprints(footprint, enclosed_or_visible)
         mixed = ~_owned_chart_footprints(footprint[weak], alpha < 128)
         edge_leaks[ids[weak][mixed]] = True
-    front = views[front_index]
+    candidates = edge_leaks & (hull['face_normals'][:, 2] > 1e-6)
+    faces, uv = _visible_opaque_front_charts(hull, views[front_index], candidates, 245)
+    source[faces] = front_index
+    pixels[faces] = uv
+    return len(faces)
+
+
+def _screen_cross(u, v):
+    return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+
+
+def _front_area_unoccluded(projected, face_ids):
+    # On an orthographic triangle depth is affine. The maximum depth difference
+    # over an intersection occurs at a contained vertex or an edge intersection.
+    xy = projected[..., :2]
+    edges = np.roll(xy, -1, axis=1) - xy
+    normals = np.cross(projected[:, 1] - projected[:, 0], projected[:, 2] - projected[:, 0])
+    valid = np.flatnonzero(np.abs(normals[:, 2]) >= 1e-12)
+    slopes = normals[valid, :2] / normals[valid, 2:3]
+    intercept = projected[valid, 0, 2] + np.einsum('fi,fi->f', xy[valid, 0], slopes)
+    low, high = xy.min(axis=1), xy.max(axis=1)
+    centers = (low + high) * .5
+    radii = (high - low).max(axis=1) * .5
+    near = cKDTree(centers[valid])
+    max_radius = radii[valid].max()
+    frontmost = np.ones(len(face_ids), dtype=bool)
+    for start in range(0, len(face_ids), 512):
+        faces = face_ids[start:start+512]
+        rows = near.query_ball_point(centers[faces], radii[faces] + max_radius, p=np.inf,
+                                    return_sorted=False)
+        left = np.repeat(np.arange(len(faces)), [len(row) for row in rows])
+        right = np.asarray([candidate for row in rows for candidate in row], dtype=np.intp)
+        a, b = faces[left], valid[right]
+        overlap = (a != b) & (high[a] > low[b]).all(axis=1) & (high[b] > low[a]).all(axis=1)
+        overlap &= projected[b, :, 2].max(axis=1) > projected[a, :, 2].min(axis=1) + 1e-6
+        left, right, a, b = left[overlap], right[overlap], a[overlap], b[overlap]
+
+        pa, pb = xy[a], xy[b]
+        ea, eb = edges[a], edges[b]
+        dela = pa[:, :, None, :] - pb[:, None, :, :]
+        ab_inside = (_screen_cross(eb[:, None, :, :], dela) * np.sign(normals[b, 2])[:, None, None] >= -1e-9).all(axis=2)
+        ba_inside = (_screen_cross(ea[:, :, None, :], -dela) * np.sign(normals[a, 2])[:, None, None] >= -1e-9).all(axis=1)
+        denom = _screen_cross(ea[:, :, None, :], eb[:, None, :, :])
+        nonparallel = np.abs(denom) > 1e-12
+        theta = -_screen_cross(dela, eb[:, None, :, :]) / np.where(nonparallel, denom, 1)
+        phi = -_screen_cross(dela, ea[:, :, None, :]) / np.where(nonparallel, denom, 1)
+        intersections = pa[:, :, None, :] + theta[..., None] * ea[:, :, None, :]
+        internal = nonparallel & (theta >= -1e-9) & (theta <= 1 + 1e-9) & (phi >= -1e-9) & (phi <= 1 + 1e-9)
+        points = np.concatenate((pa, pb, intersections.reshape(-1, 9, 2)), axis=1)
+        included = np.concatenate((ab_inside, ba_inside, internal.reshape(-1, 9)), axis=1)
+        ai = np.searchsorted(valid, a)
+        depth = ((intercept[right] - intercept[ai])[:, None]
+                 - np.einsum('fpi,fi->fp', points, slopes[right] - slopes[ai]))
+        frontmost[start + left[(included & (depth > 1e-6)).any(axis=1)]] = False
+    return frontmost
+
+
+def _canonical_elevation_charts(hull, views, front_index):
+    """Retain original paint on frontal faces a tilted front view also sees."""
+    oblique_front = np.array([
+        view['camera']['toward'][2] >= .5 and abs(view['camera']['toward'][1]) > .1
+        for view in views
+    ])
+    oblique_front[front_index] = False
+    if not oblique_front.any():
+        return np.empty(0, dtype=np.intp), np.empty((0, 3, 2)), np.empty(0)
+    donors = hull['face_source_index']
+    pitched = (donors >= 0) & oblique_front[donors]
+    # At grazing incidences the canonical crop can collapse a side strip.
+    frontal = hull['face_normals'][:, 2] >= .5
+    candidates = pitched & frontal & (hull['face_owners'] > 0)
+    for index in np.flatnonzero(oblique_front):
+        faces = np.flatnonzero(candidates & (donors == index))
+        opaque = views[index]['rgba'][..., 3] == 255
+        charts = hull['source_uv'][faces]
+        height, width = opaque.shape
+        inside = ((np.floor(charts.min(axis=1)) >= 0)
+                  & (np.ceil(charts.max(axis=1)) < [width, height])).all(axis=1)
+        candidates[faces[~inside]] = False
+        inside_faces = faces[inside]
+        source_owners = views[index]['owner_mask']
+        candidates[inside_faces] = False
+        for owner in np.unique(hull['face_owners'][inside_faces]):
+            matched = hull['face_owners'][inside_faces] == owner
+            candidates[inside_faces[matched]] = _owned_chart_footprints(charts[inside][matched],
+                                                                        opaque & (source_owners == owner))
+    faces, pixels = _visible_opaque_front_charts(hull, views[front_index], candidates, 255,
+                                                continuous_visibility=True)
+    # Keep the original donor at its calibrated view. Nearby pitched sources
+    # permit a smaller canonical transition cone than the generic 20 degrees.
+    forward = np.asarray([view['camera']['toward'][2] for view in views])
+    cutoff = np.maximum(np.cos(np.deg2rad(20)), forward[donors[faces]])
+    return faces, pixels, cutoff
+
+
+def _visible_opaque_front_charts(hull, front, candidates, min_alpha, *, continuous_visibility=False):
+    face_owners = hull['face_owners']
     camera = front['camera']
     corners = hull['positions'][hull['triangles']]
     projected = corners - camera['center']
     projected[..., :2] = projected[..., :2] * camera['pixelsPerUnit'] + camera['principalPoint']
-    candidates = np.flatnonzero(edge_leaks & (hull['face_normals'][:, 2] > 1e-6))
+    candidates = np.flatnonzero(candidates)
     height, width = front['owner_mask'].shape
     lower = np.floor(projected[candidates, :, :2].min(axis=1))
     upper = np.ceil(projected[candidates, :, :2].max(axis=1))
     candidates = candidates[((lower >= 0) & (upper < [width, height])).all(axis=1)]
     eligible = np.zeros(len(candidates), dtype=bool)
-    opaque = front['rgba'][..., 3] >= 245
+    opaque = front['rgba'][..., 3] >= min_alpha
     for owner in np.unique(face_owners[candidates]):
         selected = face_owners[candidates] == owner
         valid = opaque & (front['owner_mask'] == owner)
         eligible[selected] = _owned_chart_footprints(projected[candidates[selected], :, :2], valid)
     candidates = candidates[eligible]
-    if not len(candidates):
-        return 0
-    candidates = candidates[_front_chart_visibility(projected, candidates)]
-    source[candidates] = front_index
-    pixels[candidates] = projected[candidates, :, :2]
-    return len(candidates)
+    if len(candidates):
+        candidates = candidates[_front_chart_visibility(projected, candidates)]
+    if len(candidates) and continuous_visibility:
+        candidates = candidates[_front_area_unoccluded(projected, candidates)]
+    return candidates, projected[candidates, :, :2]
 
 
 def build_registered_views(root, project, specification, front_source):
@@ -353,6 +448,7 @@ def build_registered_views(root, project, specification, front_source):
     threshold = document.get('silhouetteAlphaThreshold', 0)
     hull = build_visual_hull(views, document['bounds'], resolution, silhouette_alpha_threshold=threshold)
     opaque_front_fallbacks = _prefer_opaque_front_charts(hull, views, front_index)
+    angular_faces, angular_source_pixels, angular_cutoff = _canonical_elevation_charts(hull, views, front_index)
     from .view_registration import audit_view_registration
     registration = audit_view_registration(views, document['bounds'], resolution,
                                            silhouette_alpha_threshold=threshold)
@@ -416,6 +512,13 @@ def build_registered_views(root, project, specification, front_source):
                   extendedPartialTexels=extended_texels,
                   originalHullVertices=len(hull['positions']), sourceSamplesRescaled=False,
                   physicalAnatomyRecovered=False, completeModelPassed=False)
+    if len(angular_faces):
+        alternate = np.full((len(hull['triangles']), 3, 3), -1, np.float32)
+        alternate[angular_faces, :, :2] = ((angular_source_pixels + [starts[front_index] + .5, .5])
+                                           / np.asarray(atlas.shape[1::-1]))
+        alternate[angular_faces, :, 2] = angular_cutoff[:, None]
+        mesh['canonical_elevation_chart'] = alternate.reshape(-1, 3)
+        report['canonicalElevationFaces'] = int(len(angular_faces))
     if back_report:
         report['backMaterials'] = back_report
     return mesh, atlas, report

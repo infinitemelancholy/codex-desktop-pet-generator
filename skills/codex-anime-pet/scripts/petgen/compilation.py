@@ -133,6 +133,18 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
     if inferred_material is not None and (inferred_material.shape != (len(mesh['triangles']),)
                                           or inferred_material.dtype.kind != 'b'):
         raise ValueError('Inferred material availability must be booleans per face')
+    elevation_chart = mesh.get('canonical_elevation_chart')
+    if elevation_chart is not None:
+        if (elevation_chart.shape != (len(mesh['positions']), 3)
+                or elevation_chart.dtype.kind != 'f'
+                or not np.isfinite(elevation_chart).all()
+                or not ((elevation_chart == -1).all(axis=1)
+                        | (((elevation_chart[:, :2] >= 0) & (elevation_chart[:, :2] <= 1)).all(axis=1)
+                           & (elevation_chart[:, 2] > 0) & (elevation_chart[:, 2] < 1))).all()):
+            raise ValueError('Canonical elevation paint requires alternate atlas UV and view cutoff per vertex')
+        corner_cutoff = elevation_chart[:, 2][mesh['triangles']]
+        if (corner_cutoff != corner_cutoff[:, :1]).any():
+            raise ValueError('Canonical elevation paint requires a complete source chart per triangle')
     back_fields = {'back_face_uv', 'back_known_faces'} & mesh.keys()
     if back_fields:
         if back_fields != {'back_face_uv', 'back_known_faces'}:
@@ -705,6 +717,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         rest_matrices = np.broadcast_to(np.eye(4), (len(rig["joint_names"]), 4, 4)).copy()
         rest_matrices[:, :3, 3] = rig["joint_rest"]
         scene = {key: mesh[key].tolist() for key in ("positions", "triangles", "uv", "known_faces", "vertex_owners", "face_owners", "semantic_known_faces")}
+        if elevation_chart is not None:
+            valid = np.flatnonzero(elevation_chart[:, 0] >= 0)
+            scene['canonicalElevationPaint'] = dict(vertices=valid.tolist(), charts=elevation_chart[valid].tolist())
         if underpaint is not None:
             if any(action not in motions for layer in layers for action in layer['actions']):
                 raise ValueError('Underpaint layer references an unavailable action')
