@@ -734,7 +734,7 @@ vec4 paintedLid(sampler2D strip,vec2 q,float weight,float samples){
 bool aperture(vec2 p,int eye){ivec2 span=eyeRanges[eye];bool inside=false;int j=span.y-1;for(int k=0;k<${maxEyePoints};k++){if(k>=span.y)break;vec2 a=eyeOpening[span.x+k],b=eyeOpening[span.x+j];if((a.y>p.y)!=(b.y>p.y)){float crossX=(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x;if(p.x<crossX)inside=!inside;}j=k;}return inside;}
 ${filteredOwners.length?`
 vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy${separateBack?',bool reverse':''}){
- vec2 size=vec2(textureSize(paint,0));
+ vec2 size=vec2(${separateBack?'reverse?textureSize(backPaint,0):textureSize(paint,0)':'textureSize(paint,0)'});
  float footprint=max(length(dx*size),length(dy*size));
  float strength=clamp((footprint-1.0)*0.5,0.0,1.0);
  if(strength==0.0||center.a==0.0)return center.rgb;

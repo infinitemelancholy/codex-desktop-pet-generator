@@ -20,9 +20,10 @@ const browser = [process.env.PET_GL_BROWSER, ...[
 const fixture = String.raw`
 async function inspectFaces() {
   const size = 32;
-  async function png(pixels) {
-    const canvas = new OffscreenCanvas(pixels.length / 4, 1);
-    canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pixels), pixels.length / 4, 1), 0, 0);
+  async function png(pixels,height=1) {
+    const width=pixels.length/(4*height);
+    const canvas = new OffscreenCanvas(width,height);
+    canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pixels),width,height),0,0);
     return canvas.convertToBlob();
   }
   const atlas = await png([
@@ -30,6 +31,15 @@ async function inspectFaces() {
   ]);
   const faintDirection = await png([40,100,20,1, 40,100,20,1]);
   const reverseAtlas = await png([36,137,210,255, 202,76,30,255]);
+  function stripes(w,h,axis){
+    const pixels=Array.from({length:w*h},(_,i)=>{
+      const stripe=axis==='x'?i%w:Math.floor(i/w);
+      return Math.floor(stripe/7)%2?[200,30,75,255]:[20,120,220,255];
+    }).flat();
+    return png(pixels,h);
+  }
+  const wideReverse=await stripes(257,3,'x');
+  const tallReverse=await stripes(3,257,'y');
   const uv = column => [(column + .5)/5,.5];
   const base = {
     imageSize:[8,8], textureSize:[5,1], textureURL:'paint.png', joint_rest:[[0,0,0]],
@@ -47,7 +57,8 @@ async function inspectFaces() {
       const canvas = Object.assign(document.createElement('canvas'), {width:size,height:size});
       const renderer = await PetModelRenderer.create(canvas, scene, {
         faceIds, baseURL:'https://fixture.invalid/',
-        fetchResource:url=>new Response(url.pathname==='/reverse.png'?reverseAtlas:url.pathname==='/direction.png'?faintDirection:atlas),
+        fetchResource:url=>new Response({'/reverse.png':reverseAtlas,
+          '/wide-reverse.png':wideReverse,'/tall-reverse.png':tallReverse,'/direction.png':faintDirection}[url.pathname]??atlas),
       });
       const gl = canvas.getContext('webgl2');
       try {
@@ -113,6 +124,18 @@ async function inspectFaces() {
   const rearPoints = {first:[11,8],second:[23,20],outside:[1,1]};
   samples.legacyBackRear = await run(originalBack, {yaw:Math.PI}, rearPoints);
   samples.reverseAtlasRear = await run(independentBack, {yaw:Math.PI}, rearPoints, true);
+  for(const [axis,textureSize,stripeUvs] of [
+    ['wide',[257,3],[[.05,.5],[.95,.5],[.95,.5],[.05,.5]]],
+    ['tall',[3,257],[[.5,.05],[.5,.05],[.5,.95],[.5,.95]]],
+  ]){
+    const striped={
+      ...independentBack,backTextureURL:('/'+axis+'-reverse.png'),backTextureSize:textureSize,
+      backKnownFaces:[true,true],backFaceUV:shared.triangles.map(face=>face.map(index=>stripeUvs[index])),
+    };
+    const scan=Object.fromEntries(Array.from({length:20},(_,i)=>[i,axis==='wide'?[i+5,11]:[11,i+5]]));
+    samples[axis+'ReverseFiltered']=await run(striped,{yaw:Math.PI},scan);
+    samples[axis+'ReverseUnfiltered']=await run({...striped,filteredMaterialOwners:[]},{yaw:Math.PI},scan);
+  }
   const triangle = [[-.5,-.5],[7.5,-.5],[-.5,7.5]];
   const frontParts = [[-.5,-.5],[3.5,-.5],[-.5,3.5],[3.5,-.5],[7.5,-.5],[3.5,3.5]];
   const positions = [...triangle.map(p=>[...p,0]), ...frontParts.map(p=>[...p,2])];
@@ -176,6 +199,10 @@ test('the WebGL2 audit preserves coverage and writes the visible RGB24 triangle 
     assert.deepEqual(reverseAtlasRear.paint.second,legacyBackRear.paint.second);
     assert.deepEqual(reverseAtlasRear.ids.second,legacyBackRear.ids.second);
     assert.notDeepEqual(reverseAtlasRear.paint.first,legacyBackRear.paint.first);
+    for(const axis of ['wide','tall']){
+      assert.notDeepEqual(result.samples[axis+'ReverseFiltered'].paint,result.samples[axis+'ReverseUnfiltered'].paint);
+      assert.deepEqual(result.samples[axis+'ReverseFiltered'].ids,result.samples[axis+'ReverseUnfiltered'].ids);
+    }
     assert.equal(shared.normalVertices,4);
     assert.equal(shared.auditVertices,6);
     assert.deepEqual(world.ids, {first:[0,1,0,255],second:[1,0,1,255],outside:[0,0,0,0]});
