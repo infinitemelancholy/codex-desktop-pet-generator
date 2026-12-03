@@ -272,6 +272,16 @@
       if(actorMs>=mainDisplayBridge.status().endClockMs){mainDisplayBridge=null;return pose;}
       return replaceMain(pose,mainDisplayBridge.sample(actorMs),mainDescriptor(active.scene,Boolean(performanceId)));
     }
+    function applyView(entry,pose){
+      if(entry.scene.gazeEyes?.length&&(!entry.positionExpressionNames||gaze.nearby)){
+        const expression={...pose.expression};
+        for(const prefix of new Set(entry.scene.gazeEyes.filter(eye=>!eye.actorPrefix||eye.actorPrefix==='main').map(eye=>eye.actorPrefix?eye.actorPrefix+'.':''))){
+          expression[prefix+'eyeYaw']=gaze.yaw;expression[prefix+'eyePitch']=gaze.pitch;
+        }
+        pose={...pose,expression};
+      }
+      return reviewYaw===null?pose:{...pose,yaw:(reviewYaw%360)*Math.PI/180};
+    }
     function notifyPerformance(type){
       lastPerformanceEvent={type,serial:++performanceEventSerial,actionId:performanceId,outfitId,actorMs,elapsedMs:actorMs-performanceStartMs,partnerBounds:partnerExitBounds};
       env.dispatchEvent(new env.CustomEvent('pet-performance-phase',{detail:lastPerformanceEvent}));
@@ -553,7 +563,9 @@
             nextHistory=intentHistory.filter(({method,args})=>method==='selectAction'?compatible(args[0]):
               method==='sample'?!args[1]||compatible(args[1]):hasDragPair(nextClips));
             for(const intent of nextHistory)nextMotion[intent.method](...intent.args);
-            nextPacket=nextMotion.sample(actorMs,nextSolo.actionPositionClips?undefined:lastRequested||undefined,'scheduler');
+            // Replay already includes the last scheduler request and any newer
+            // input at this clock. Advance without reissuing the scheduler intent.
+            nextPacket=nextMotion.sample(actorMs);
             const after=nextMotion.status();
             if(before.actionId!==after.actionId||Math.abs(before.actionStartMs-after.actionStartMs)>1e-7||before.resumeAction!==after.resumeAction){
               if(!nextSolo.actionPositionClips&&before.actionId!==holdAction&&before.actionId!==releaseAction){
@@ -590,7 +602,7 @@
           nextMainBridge=env.PetTransitionRuntime.createPoseBridge(nextSolo.scene,{sourceAt,incomingAt,startClockMs:actorMs,bridgeMs:240});
           nextPacket=replaceMain(nextPacket,nextMainBridge.sample(actorMs),descriptor);
         }
-        nextPacket=positionPacket(entry,actorMs,nextPacket);
+        nextPacket=applyView(entry,positionPacket(entry,actorMs,nextPacket));
         operation.controllerReadyMs=env.performance.now()-operation.startWallMs;operation.stage='first-render';
         if(candidate.shared){
           candidate.layout=fitCanvas(canvas,entry.scene);
@@ -633,7 +645,7 @@
         retainedSoloDisplay={...previousDisplay,prepared:retainedScene,shared:true,entry:previousSolo};
       }else releaseFallback(previousDisplay.fallback);
       for(const previous of new Set([previousEntry,previousSolo]))if(previous!==active&&previous!==soloActive&&previous.loadedFromResources){delete previous.scene;delete previous.motions;}
-      controllerGeneration++;lastDisplayedPacket=nextPacket;
+      controllerGeneration++;lastDisplayedPacket=nextPacket;drawnReviewYaw=reviewYaw;
       if(visible&&env.document.visibilityState!=='hidden'&&layout.sourceScale>0){
         if(layout.expanded)binding.allowCanvasOverflow();canvas.style.display='block';
         if(modelVisible())binding.hideHost();
@@ -714,13 +726,11 @@
               }
             }else if(!performance.loop&&!reviewing(performanceId)&&actorMs-performanceStartMs>=performance.durationMs)interruptPerformance('performance complete',false);
           }
+          let completionClip=null;
           if(onDemand(manualAction)&&!reviewing(manualAction)){
-            const state=motion.status(),clip=clipsFor(soloActive)[manualAction],task=sprite.dataset.codexPetState;
-            const offset=state.actionPhaseOffsetMs??0;
-            // Let a resumed one-shot reach its terminal pose through the release bridge.
-            const finished=(manualActionOnce||!clip.loop)&&state.actionId===manualAction&&
-              actorMs-state.actionStartMs+offset>=clip.durationMs&&!(offset>0&&state.activeTransition);
-            if((task!==manualActionTask&&taskStates.includes(task))||finished)clearNamedAction();
+            const clip=clipsFor(soloActive)[manualAction],task=sprite.dataset.codexPetState;
+            if(task!==manualActionTask&&taskStates.includes(task))clearNamedAction();
+            else if(manualActionOnce||!clip.loop)completionClip=clip;
           }
           if(!input.held&&actorMs>=actionUntil)input.action='idle';
           if(options.expandNativeWindow){
@@ -733,20 +743,20 @@
           if(layout.expanded)binding.allowCanvasOverflow();
           try{
             let pose=packet();
-            if(active.scene.gazeEyes?.length&&(!active.positionExpressionNames||gaze.nearby)){
-              const expression={...pose.expression};
-              for(const prefix of new Set(active.scene.gazeEyes.filter(eye=>!eye.actorPrefix||eye.actorPrefix==='main').map(eye=>eye.actorPrefix?eye.actorPrefix+'.':''))){
-                expression[prefix+'eyeYaw']=gaze.yaw;expression[prefix+'eyePitch']=gaze.pitch;
-              }
-              pose={...pose,expression};
-            }
             const phase=reviewPhase(pose);
             if(phase!==null&&reviewPlayback.turnOnce){
               reviewYaw=reviewPlayback.startYaw+360*Math.min(1,phase/reviewPlayback.durationMs);
             }
-            if(reviewYaw!==null)pose={...pose,yaw:(reviewYaw%360)*Math.PI/180};
+            pose=applyView(active,pose);
             usingFallback=renderer.render(pose)!==true;
-            if(!usingFallback){lastDisplayedPacket=pose;drawnReviewYaw=reviewYaw;if(reviewPlayback)observeReviewPose(pose,phase);}
+            if(!usingFallback){
+              lastDisplayedPacket=pose;drawnReviewYaw=reviewYaw;
+              if(reviewPlayback)observeReviewPose(pose,phase);
+              if(completionClip&&pose.actionId===manualAction&&!pose.transitionApplied){
+                const state=motion.status();
+                if(actorMs-state.actionStartMs+state.actionPhaseOffsetMs>=completionClip.durationMs)clearNamedAction();
+              }
+            }
           }catch(error){lastError=error.message;usingFallback=true;}
           canvas.style.display=usingFallback?'none':'block';fallback.style.display=usingFallback?'block':'none';
           const display=usingFallback?fallback:canvas;

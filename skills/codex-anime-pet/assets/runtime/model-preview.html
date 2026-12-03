@@ -218,7 +218,8 @@ window.previewReady=(async()=>{
   return drawn;
  }
  function tick(timestamp){
-  raf=null;if(disposed||!playing)return;rafCallbacks++;let current=clip();
+  raf=null;if(disposed||!playing)return;rafCallbacks++;const current=clip();
+  let finishedOnce=false;
   if(lastTimestamp!==null){
    const delta=timestamp-lastTimestamp;
    if(liveMotion){
@@ -226,20 +227,19 @@ window.previewReady=(async()=>{
     const motion=liveMotion.status();
     if(motion.actionId===action.value){
      elapsedMs=Math.max(0,actorClockMs-motion.actionStartMs+motion.actionPhaseOffsetMs);
-     if(once&&elapsedMs>=current.durationMs){
-      // The return bridge draws the outgoing terminal pose at its first sample.
-      liveMotion.sample(actorClockMs,idle);
-      setAction(idle);once=false;current=clip();
-     }
     }
-   }else{
-    elapsedMs+=delta;
-    if(once&&elapsedMs>=current.durationMs){selectAction(idle);if(idle)start();draw();return;}
-   }
-   if(current.loop)elapsedMs%=current.durationMs;
+   }else elapsedMs+=delta;
+   finishedOnce=once&&elapsedMs>=current.durationMs;
+   if(finishedOnce)elapsedMs=current.durationMs;
+   else if(current.loop)elapsedMs%=current.durationMs;
    else if(elapsedMs>=current.durationMs){elapsedMs=current.durationMs;playing=false;play.textContent='Play';}
   }
-  lastTimestamp=timestamp;if(playing)raf=requestAnimationFrame(tick);draw(false);
+  lastTimestamp=timestamp;if(playing)raf=requestAnimationFrame(tick);
+  if(draw(false)&&finishedOnce){
+   // Keep the action's own materials and expression through its final draw.
+   liveMotion?.sample(actorClockMs,idle);
+   setAction(idle);once=false;
+  }
  }
  function pause(){playing=false;lastTimestamp=null;if(raf!==null){cancelAnimationFrame(raf);raf=null;}play.textContent='Play';}
  function setAction(id){action.value=id;elapsedMs=0;const current=clip();play.disabled=!current;seek.disabled=!current;seek.max=String(current?.durationMs??0);}
