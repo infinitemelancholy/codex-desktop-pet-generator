@@ -42,18 +42,23 @@
     const hasFaceIds = owners.length > 0 && PetModelRenderer.faceIdEncoding === 'rgb24-le-plus-one';
     const hasMaterialIds = hasFaceIds && owners.length <= 0xfffff &&
       PetModelRenderer.materialIdEncoding === 'rgb20-face-plus-one-bit20-side-bit21-state';
+    const hasTransparentCoverage=hasFaceIds&&!scene.frontContactFaces&&
+     PetModelRenderer.transparentCoverageEncoding==='rgb24-face-plus-one-alpha-reject-v1';
     const protectedRanges = Object.entries(scene.frontContactPalmFrom ?? {}).flatMap(([side,start]) => {
       const span = scene.frontContactFaces?.['replacement'+side[0].toUpperCase()+side.slice(1)];
       return span ? [[start,span[1]]] : [];
     });
     await postJSON('plan', {width,height,plan,durationMs:clip.durationMs,loop:clip.loop,clocked:Boolean(clocked),
-      hasFaceIds,hasMaterialIds,owners:hasFaceIds?Array.from(owners):[],protectedRanges,
+      hasFaceIds,hasMaterialIds,hasTransparentCoverage,owners:hasFaceIds?Array.from(owners):[],protectedRanges,
       materialEvidence:hasMaterialIds?scene.materialEvidence??{}:{},detachedOwners:scene.appearanceAuditDetachedOwners??[]});
     const color = await PetModelRenderer.create(captureCanvas(width,height),scene,{baseURL:baseURL.href});
     try {
       const labels = hasFaceIds ? await PetModelRenderer.create(captureCanvas(width,height),scene,
         {baseURL:baseURL.href,faceIds:true,materialIds:hasMaterialIds}) : null;
+      let coverage;
       try {
+        if(hasTransparentCoverage)coverage=await PetModelRenderer.create(captureCanvas(width,height),scene,
+          {baseURL:baseURL.href,coverageWitness:1});
         for (const [angle,yaw] of yaws.entries()) {
           const started = performance.now();
           let batch = [], batchIndex = 0, holdIntervals = 0;
@@ -74,12 +79,17 @@
             if (!color.render(pose) || (labels && !labels.render(pose))) throw Error('WebGL failed to draw key ' + index);
             batch.push(color.readPixels());
             if (labels) batch.push(labels.readPixels());
+            if (coverage){
+              if(!coverage.render(pose))throw Error('WebGL failed to draw transparent coverage at key '+index);
+              batch.push(coverage.readPixels());
+            }
             if ((index+1)%8===0) await flush();
           }
           if (batch.length) await flush();
           await postJSON('angle/'+angle,{elapsedMs:Math.round(performance.now()-started),holdIntervals});
         }
       } finally {
+        coverage?.dispose();
         labels?.dispose();
       }
     } finally {

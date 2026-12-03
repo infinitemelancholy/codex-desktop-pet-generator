@@ -3,12 +3,13 @@ import json
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import binary_fill_holes
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
 from .project import sha256
-from .surfaces import _frontmost_triangle_depth, build_visual_hull
+from .surfaces import _frontmost_triangle_depth, _owned_chart_footprints, build_visual_hull
 from .windows_paths import native, read_text, resolve
 
 
@@ -215,6 +216,82 @@ def _extend_neighbor_charts(hull, uv, partial, limit):
     return extended
 
 
+def _front_chart_visibility(triangles, face_ids):
+    """Test fractional witnesses and every canonical pixel-center ray inside each face."""
+    probes = np.array([[1/3, 1/3, 1/3], [.8, .1, .1], [.1, .8, .1], [.1, .1, .8],
+                       [.49, .49, .02], [.49, .02, .49], [.02, .49, .49]])
+    samples, owners = [], []
+    for local, face_id in enumerate(face_ids):
+        triangle = triangles[face_id]
+        p, q, r = triangle
+        lo = np.ceil(triangle[:, :2].min(axis=0)).astype(int)
+        hi = np.floor(triangle[:, :2].max(axis=0)).astype(int)
+        x, y = np.meshgrid(np.arange(lo[0], hi[0]+1), np.arange(lo[1], hi[1]+1))
+        offsets = np.column_stack((x.ravel(), y.ravel())) - p[:2]
+        # Positive front normals already exclude projection-degenerate faces.
+        sides = np.column_stack((q[:2]-p[:2], r[:2]-p[:2]))
+        weights = np.linalg.solve(sides, offsets.T).T
+        inside = (weights > 1e-9).all(axis=1) & (weights.sum(axis=1) < 1-1e-9)
+        points = np.vstack((probes @ triangle, p + weights[inside] @ (triangle[1:] - p)))
+        samples.append(points)
+        owners.append(np.full(len(points), local, dtype=np.intp))
+    points = np.concatenate(samples)
+    depth = _frontmost_triangle_depth(triangles, points[:, :2])
+    visible = np.ones(len(face_ids), dtype=bool)
+    visible[np.concatenate(owners)[points[:, 2] < depth - 1e-6]] = False
+    return visible
+
+
+def _prefer_opaque_front_charts(hull, views, front_index):
+    """Replace edge-leaking directional charts only with a fully supported source front."""
+    if len(views) < 2:
+        return 0
+    source = hull['face_source_index']
+    pixels = hull['source_uv']
+    face_owners = hull['face_owners']
+    edge_leaks = np.zeros(len(source), dtype=bool)
+    for index, view in enumerate(views):
+        if index == front_index:
+            continue
+        alpha = view['rgba'][..., 3]
+        height, width = alpha.shape
+        ids = np.flatnonzero((source == index) & (face_owners > 0))
+        footprint = pixels[ids]
+        lower = np.floor(footprint.min(axis=1))
+        upper = np.ceil(footprint.max(axis=1))
+        ids = ids[((lower >= 0) & (upper < [width, height])).all(axis=1)]
+        footprint = pixels[ids]
+        # A low-alpha path to the image border distinguishes silhouette leakage
+        # from enclosed transparency in details such as lace or shoe straps.
+        enclosed_or_visible = binary_fill_holes(alpha > 20)
+        weak = ~_owned_chart_footprints(footprint, enclosed_or_visible)
+        mixed = ~_owned_chart_footprints(footprint[weak], alpha < 128)
+        edge_leaks[ids[weak][mixed]] = True
+    front = views[front_index]
+    camera = front['camera']
+    corners = hull['positions'][hull['triangles']]
+    projected = corners - camera['center']
+    projected[..., :2] = projected[..., :2] * camera['pixelsPerUnit'] + camera['principalPoint']
+    candidates = np.flatnonzero(edge_leaks & (hull['face_normals'][:, 2] > 1e-6))
+    height, width = front['owner_mask'].shape
+    lower = np.floor(projected[candidates, :, :2].min(axis=1))
+    upper = np.ceil(projected[candidates, :, :2].max(axis=1))
+    candidates = candidates[((lower >= 0) & (upper < [width, height])).all(axis=1)]
+    eligible = np.zeros(len(candidates), dtype=bool)
+    opaque = front['rgba'][..., 3] >= 245
+    for owner in np.unique(face_owners[candidates]):
+        selected = face_owners[candidates] == owner
+        valid = opaque & (front['owner_mask'] == owner)
+        eligible[selected] = _owned_chart_footprints(projected[candidates[selected], :, :2], valid)
+    candidates = candidates[eligible]
+    if not len(candidates):
+        return 0
+    candidates = candidates[_front_chart_visibility(projected, candidates)]
+    source[candidates] = front_index
+    pixels[candidates] = projected[candidates, :, :2]
+    return len(candidates)
+
+
 def build_registered_views(root, project, specification, front_source):
     """Return front-pixel binding geometry and an unscaled source atlas.
 
@@ -263,7 +340,8 @@ def build_registered_views(root, project, specification, front_source):
                     raise ValueError('Silhouette tolerance must be a matching 8-bit grayscale image')
                 views[-1]['silhouette_tolerance'] = np.asarray(tolerance)
             provenance[-1]['silhouetteToleranceSha256'] = item['silhouetteToleranceSha256']
-    front = next(view for view in views if view['view'] == 'front')
+    front_index = next(index for index, view in enumerate(views) if view['view'] == 'front')
+    front = views[front_index]
     if front['sourceId'] != front_source['id']:
         raise ValueError('The declared front view must match the build identity source')
     camera = front['camera']
@@ -274,6 +352,7 @@ def build_registered_views(root, project, specification, front_source):
     resolution = tuple(document.get('resolution', [80, 104, 72]))
     threshold = document.get('silhouetteAlphaThreshold', 0)
     hull = build_visual_hull(views, document['bounds'], resolution, silhouette_alpha_threshold=threshold)
+    opaque_front_fallbacks = _prefer_opaque_front_charts(hull, views, front_index)
     from .view_registration import audit_view_registration
     registration = audit_view_registration(views, document['bounds'], resolution,
                                            silhouette_alpha_threshold=threshold)
@@ -319,7 +398,7 @@ def build_registered_views(root, project, specification, front_source):
                 binding_vertex_owners=hull['binding_vertex_owners'], binding_triangles=hull['triangles'],
                 shared_grid_ids=hull['triangles'].reshape(-1), **back_fields)
     report = dict(geometryKind='inferred-orthographic-silhouette-hull',
-                  frontSourceIndex=next(index for index, view in enumerate(views) if view['view']=='front'),
+                  frontSourceIndex=front_index,
                   camerasMeasured=False, sharedRestPoseEstablished=False,
                   views=provenance, registrationAudit=registration,
                   unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
@@ -327,6 +406,7 @@ def build_registered_views(root, project, specification, front_source):
                   sourceOwnership=dict(
                       confirmedFaces=int(confirmed.sum()),
                       canonicalOriginalFaces=int(hull['canonical_material_faces'].sum()),
+                      opaqueFrontFallbackFaces=opaque_front_fallbacks,
                       alternateDonorFaces=int((confirmed & direct
                                                & (hull['face_source_index'] != hull['original_face_source_index'])).sum()),
                       partialDonorFaces=int((confirmed & recovered).sum()),

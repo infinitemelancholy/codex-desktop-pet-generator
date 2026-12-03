@@ -19,14 +19,15 @@ from PIL import Image
 
 from .deployment import _build, PreviewHandler, preview_server
 from .project import SKILL_ROOT, sha256, write_json
-from .render_audit import RenderedSample, audit_rendered_components
+from .render_audit import (RenderedSample, _transparent_sample, _transparent_summary,
+                           audit_rendered_components)
 from .video_preview import _browser_path, _stop
 from .windows_paths import makedirs, open_path, read_text, resolve
 
 
 _MAX_BATCH_FRAMES = 8
 _MAX_EDGE = 228
-_RAW_BATCH_LIMIT = _MAX_BATCH_FRAMES*_MAX_EDGE**2*4*2
+_RAW_BATCH_LIMIT = _MAX_BATCH_FRAMES*_MAX_EDGE**2*4*3
 _MATERIAL_STATES = ('evidenceUnavailable', 'unbound', 'unknownTexel', 'sourceBound', 'intentionalLayer')
 
 
@@ -213,7 +214,7 @@ def _fragment_scores(rgba, ids, protected):
 
 def _write_witnesses(output, angle, retained, plan):
     witnesses, files = {}, {}
-    for category, (score, index, rgba, raw) in retained.items():
+    for category, (score, index, rgba, raw, coverage) in retained.items():
         if index not in files:
             stem = f'{angle:02d}-{index:05d}'
             path = output/(stem+'.png')
@@ -225,6 +226,11 @@ def _write_witnesses(output, angle, retained, plan):
                 with open_path(labels, 'wb') as handle:
                     handle.write(raw)
                 linked.update(ids=labels.name, idsSha256=sha256(labels))
+            if coverage is not None:
+                probe = output/(stem+'.coverage-rgba8')
+                with open_path(probe, 'wb') as handle:
+                    handle.write(coverage)
+                linked.update(coverage=probe.name, coverageSha256=sha256(probe))
             files[index] = linked
         witnesses[category] = dict(kind=category, score=score, key=index,
                                    clock=plan['plan'][index], **files[index])
@@ -234,11 +240,14 @@ def _analyze(receive, plan, yaws, output):
     width, height = plan['width'], plan['height']
     shape = (height, width, 4)
     raster_bytes = width*height*4
-    capture_bytes = raster_bytes*(1+plan['hasFaceIds'])
+    has_coverage = plan.get('hasTransparentCoverage', False)
+    label_end = raster_bytes*(1+plan['hasFaceIds'])
+    capture_bytes = label_end+raster_bytes*has_coverage
     frames = len(plan['plan'])
     angles = []
     staged = []
     owners = plan['owners']
+    owner_array = np.asarray(owners, dtype=np.int32)
     protected = {face for start,end in plan['protectedRanges'] for face in range(start,end)}
     legal_owners = set(plan['detachedOwners'])
     protected_labels = np.asarray([i in protected or owner in legal_owners for i, owner in enumerate(owners)], dtype=bool)
@@ -246,6 +255,10 @@ def _analyze(receive, plan, yaws, output):
     def samples():
         for angle,yaw in enumerate(yaws):
             digest = hashlib.sha256()
+            transparent_digest = hashlib.sha256()
+            transparent_totals = Counter()
+            transparent_groups = Counter()
+            transparent_affected = 0
             index = batch = 0
             material = Counter()
             affected = Counter()
@@ -261,10 +274,15 @@ def _analyze(receive, plan, yaws, output):
                         or len(data) != capture_bytes*min(frames-index,_MAX_BATCH_FRAMES)):
                     raise RuntimeError(f'Unexpected exposure batch {name}')
                 batch += 1
-                digest.update(data)
+                if not has_coverage:
+                    digest.update(data)
                 for offset in range(0,len(data),capture_bytes):
                     rgba = np.frombuffer(data,np.uint8,count=raster_bytes,offset=offset).reshape(shape)
-                    raw = data[offset+raster_bytes:offset+capture_bytes] if plan['hasFaceIds'] else None
+                    raw = data[offset+raster_bytes:offset+label_end] if plan['hasFaceIds'] else None
+                    coverage = data[offset+label_end:offset+capture_bytes] if has_coverage else None
+                    if coverage is not None:
+                        digest.update(data[offset:offset+label_end])
+                        transparent_digest.update(coverage)
                     ids = None
                     scores = {}
                     if raw is not None:
@@ -280,15 +298,25 @@ def _analyze(receive, plan, yaws, output):
                                 peaks[(owners[face],side,state)] += int(count)
                             if counts[1] or counts[2]:
                                 scores['largestMissingMaterial'] = int(counts[1]+counts[2])
+                    if coverage is not None:
+                        counts, grouped = _transparent_sample(rgba, coverage, owner_array)
+                        transparent_totals.update(counts)
+                        transparent_groups.update(grouped)
+                        if counts['confirmedInteriorMatte']:
+                            transparent_affected += 1
+                            scores['largestTransparentMatteHole'] = counts['confirmedInteriorMatte']
                     scores.update(_fragment_scores(rgba,ids,protected_labels))
                     for category, score in scores.items():
                         if category not in retained or score > retained[category][0]:
-                            retained[category] = (score,index,rgba.copy(),raw)
+                            retained[category] = (score,index,rgba.copy(),raw,coverage)
                     yield RenderedSample(f'{angle}/{index}',rgba,ids)
                     index += 1
             staged.append(retained)
             angles.append(dict(yaw=yaw, observedCaptures=index, rgbaThenIdsSha256=digest.hexdigest(),
                                timings=json.loads(data),
+                               transparentCoverage=_transparent_summary(transparent_totals, transparent_groups,
+                                   transparent_affected, index if has_coverage else 0),
+                               transparentCoverageSha256=transparent_digest.hexdigest() if has_coverage else None,
                                materialPixels=dict(material) if plan['hasMaterialIds'] else None,
                                materialAffectedCaptures=dict(affected) if plan['hasMaterialIds'] else None,
                                materialByOwner=[dict(owner=owner,side=side,state=state,pixels=n)
@@ -310,10 +338,10 @@ def _analyze(receive, plan, yaws, output):
         candidate_frames = staged[angle]
         review = {'suspected_body_fragment', 'uncertain', 'unattributed'}
         details = {}
-        for category, (_, key, _, _) in candidate_frames.items():
+        for category, (_, key, _, _, _) in candidate_frames.items():
             unresolved = [piece for piece in audit['samples'][start+key]['pieces']
                           if piece['classification'] in review]
-            if unresolved or category == 'largestMissingMaterial':
+            if unresolved or category in ('largestMissingMaterial', 'largestTransparentMatteHole'):
                 details[category] = unresolved
         selected = {name: candidate_frames[name] for name in details}
         result['witnesses'] = _write_witnesses(output,angle,selected,plan)
@@ -378,6 +406,9 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
             plan = json.loads(data)
             if not (plan['plan'] and 1 <= plan['width'] <= _MAX_EDGE and 1 <= plan['height'] <= _MAX_EDGE):
                 raise ValueError('Invalid frozen exposure plan')
+            if (type(plan.get('hasTransparentCoverage', False)) is not bool or
+                    (plan.get('hasTransparentCoverage', False) and not plan['hasFaceIds'])):
+                raise ValueError('Invalid transparent coverage capability in exposure plan')
             source = _check_source(source_target,action_id,plan)
             angles, audit = _analyze(receive,plan,yaws,destination)
         material_counts = Counter()
@@ -386,13 +417,24 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
         material_status = ('fail' if material_counts['unbound'] or material_counts['unknownTexel'] else
             'pass' if material_counts and sum(material_counts.values()) and plan['materialEvidence']
             and not material_counts['evidenceUnavailable'] else 'unassessed')
-        status = ('fail' if material_status == 'fail' else 'review_required' if audit['status'] == 'review_required'
+        transparent = Counter()
+        transparent_holes = transparent_captures = 0
+        for angle in angles:
+            coverage = angle['transparentCoverage']
+            transparent.update(coverage.get('pixelCounts', {}))
+            transparent_holes += coverage.get('affectedCaptures', 0)
+            transparent_captures += coverage['observedCaptures']
+        status = ('fail' if material_status == 'fail' else 'review_required'
+                  if audit['status'] == 'review_required' or transparent_holes
                   else 'pass' if material_status == audit['status'] == 'pass' and source['status'] == 'verified'
                   else 'unassessed')
         result.update(status=status, sourceExposureCoverage=source, sourceExposureCoverageComplete=source['status']=='verified',
                       clockPlanSha256=hashlib.sha256(json.dumps(plan['plan'],sort_keys=True,separators=(',',':')).encode()).hexdigest(),
                       rasterSize=[plan['width'],plan['height']], durationMs=plan['durationMs'], angles=angles,
                       requestedCaptures=len(plan['plan'])*len(yaws), observedCaptures=audit['observedCaptures'],
+                      transparentCoverage=dict(status='sampled' if plan.get('hasTransparentCoverage') else 'unavailable',
+                          affectedCaptures=transparent_holes, observedCaptures=transparent_captures,
+                          pixelCounts=dict(transparent) if transparent_captures else None),
                       detachedComponents=audit, materialCoverage=dict(status=material_status,
                           atlasEvidence=plan['materialEvidence'] or None,
                           pixelCounts=dict(material_counts) if material_counts else None),

@@ -22,6 +22,65 @@ from .video_preview import ALPHA_FRAME_SIZE, _browser_path, _stop
 from .windows_paths import makedirs, native, open_path, read_text, resolve
 
 
+_TRANSPARENT_ENCODING = 'rgb24-face-plus-one-alpha-reject-v1'
+_TRANSPARENT_CLASSES = ('confirmedInteriorMatte', 'confirmedOpenBoundaryMatte', 'sourceAlphaZero',
+                        'unresolvedRejection', 'coveredRejection', 'noRejectedFragment')
+_TRANSPARENT_REASONS = (
+    'base-source-alpha-zero', 'lining-coverage', 'pose-palm-alpha-zero',
+    'directional-matte-mix-zero', 'directional-matte-final-zero', 'directional-cutout-mask',
+    'directional-depth-rejection', 'face-mask', 'occlusion-policy-alpha',
+    'authored-directional-cutout', 'opaque-backing-threshold', 'subbyte-coverage',
+)
+
+
+def _transparent_sample(rgba, raw, owners):
+    codes = np.frombuffer(raw, np.uint8).reshape(rgba.shape)
+    flags = codes[..., 3]
+    face = codes[..., 0].astype(np.int32) + 256*codes[..., 1].astype(np.int32) + 65536*codes[..., 2].astype(np.int32)
+    geometry = face > 0
+    reasons = flags & 15
+    if (np.any(geometry != (flags > 0)) or np.any(face > len(owners)) or
+            np.any(geometry & ((reasons == 0) | (reasons > len(_TRANSPARENT_REASONS))))):
+        raise ValueError('Invalid transparent fragment witness')
+    transparent = rgba[..., 3] == 0
+    matte = (reasons == 4) | (reasons == 5)
+    bound_opaque = (flags & 32) != 0
+    source_zero = ((flags & 16) != 0) & ((reasons == 1) | matte)
+    diagnosed = transparent & geometry & matte & bound_opaque
+    # Only call it a hole if no eight-connected transparent path reaches the exterior.
+    interior = cv2.copyMakeBorder(transparent.astype(np.uint8), 1, 1, 1, 1,
+                                  cv2.BORDER_CONSTANT, value=1)
+    cv2.floodFill(interior, None, (0, 0), 2, flags=8)
+    enclosed = interior[1:-1, 1:-1] == 1
+    masks = dict(confirmedInteriorMatte=diagnosed & enclosed,
+                 confirmedOpenBoundaryMatte=diagnosed & ~enclosed,
+                 sourceAlphaZero=transparent & geometry & source_zero,
+                 unresolvedRejection=transparent & geometry & ~diagnosed & ~source_zero,
+                 coveredRejection=~transparent & geometry,
+                 noRejectedFragment=transparent & ~geometry)
+    classifications = np.zeros(flags.shape, dtype=np.uint8)
+    for code, name in enumerate(_TRANSPARENT_CLASSES):
+        classifications[masks[name]] = code
+    keys = np.stack([np.asarray(owners, dtype=np.int32)[face[geometry]-1],
+                     ((flags[geometry] & 64) != 0).astype(np.int32), reasons[geometry],
+                     classifications[geometry]], axis=-1)
+    groups = Counter({tuple(map(int, key)): int(count)
+                      for key, count in zip(*np.unique(keys, axis=0, return_counts=True), strict=True)})
+    totals = Counter({name: int(mask.sum()) for name, mask in masks.items()})
+    return totals, groups
+
+
+def _transparent_summary(totals, groups, affected, captures):
+    if not captures:
+        return dict(status='unavailable', observedCaptures=0)
+    return dict(status='sampled', encoding=_TRANSPARENT_ENCODING, observedCaptures=captures,
+                affectedCaptures=affected, pixelCounts=dict(totals),
+                byOwner=[dict(owner=owner, side='back' if side else 'front',
+                              reason=_TRANSPARENT_REASONS[reason-1], classification=_TRANSPARENT_CLASSES[category],
+                              pixels=pixels)
+                         for (owner,side,reason,category), pixels in groups.most_common()])
+
+
 @dataclass
 class RenderedSample:
     capture_id: str
@@ -186,6 +245,14 @@ _AUDIT_CAPTURE = r"""
   const hasFaceIds = window.PetModelRenderer?.faceIdEncoding === 'rgb24-le-plus-one' &&
    (Array.isArray(owners) || ArrayBuffer.isView(owners)) && owners.length>0;
   const hasMaterialIds=hasFaceIds&&owners.length<=0xfffff&&PetModelRenderer.materialIdEncoding==='rgb20-face-plus-one-bit20-side-bit21-state';
+  const hasTransparentCoverage=hasFaceIds&&!scene.frontContactFaces&&
+     PetModelRenderer.transparentCoverageEncoding==='rgb24-face-plus-one-alpha-reject-v1';
+  const coverageCanvas=hasTransparentCoverage?document.createElement('canvas'):null;
+  let coverageRenderer;
+  if(coverageCanvas){
+   coverageCanvas.width=actor.width;coverageCanvas.height=actor.height;
+   coverageRenderer=await PetModelRenderer.create(coverageCanvas,scene,{baseURL:new URL(options.resourceBase ?? location.href,location.href).href,coverageWitness:1});
+  }
   const clocks=[];
   const faceCanvas = hasFaceIds ? document.createElement('canvas') : null;
   let faceRenderer;
@@ -199,7 +266,7 @@ _AUDIT_CAPTURE = r"""
    const span = scene.frontContactFaces?.[name];
    return span ? [[start, span[1]]] : [];
   });
-  await post('plan', JSON.stringify({durationMs, plan, hasFaceIds, hasMaterialIds,
+  await post('plan', JSON.stringify({durationMs, plan, hasFaceIds, hasMaterialIds, hasTransparentCoverage,
    ownerCount:hasFaceIds ? owners.length : 0, protectedRanges,
    materialEvidence:hasMaterialIds ? (scene?.materialEvidence ?? {}) : {},
    detachedOwners:scene?.appearanceAuditDetachedOwners ?? []}));
@@ -222,7 +289,15 @@ _AUDIT_CAPTURE = r"""
     if (!faceRenderer.render(packet)) throw Error('The same pose could not be drawn in the face ID pass');
     await post('ids/' + i, sampleFaceIds(faceCanvas,faceRenderer.readPixels()));
    }
+   if(coverageRenderer){
+    if(coverageCanvas.width!==actor.width||coverageCanvas.height!==actor.height){
+     coverageCanvas.width=actor.width;coverageCanvas.height=actor.height;
+    }
+    if(!coverageRenderer.render(packet))throw Error('The same pose could not be drawn in the transparent coverage pass');
+    await post('coverage/' + i, sampleFaceIds(coverageCanvas,coverageRenderer.readPixels()));
+   }
   }
+  coverageRenderer?.dispose();
   faceRenderer?.dispose();
   await post('done', JSON.stringify(clocks));
   window.close();
@@ -277,10 +352,13 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     expected_count = len(yaws)*(count if times is None else len(times))
                     if (state['plan'] is not None or len(plan['plan']) != expected_count or
                             type(plan['hasFaceIds']) is not bool or type(plan['hasMaterialIds']) is not bool or
+                            type(plan.get('hasTransparentCoverage', False)) is not bool or
+                            (plan.get('hasTransparentCoverage', False) and not plan['hasFaceIds']) or
                             (plan['hasMaterialIds'] and (not plan['hasFaceIds'] or plan['ownerCount'] > 0xfffff)) or
                             type(plan['ownerCount']) is not int or
                             not 0 <= plan['ownerCount'] <= 0xffffff or bool(plan['ownerCount']) != plan['hasFaceIds']):
                         raise ValueError('The preview returned an invalid audit capture plan')
+                    plan.setdefault('hasTransparentCoverage', False)
                     state['plan'] = plan
                 elif method == 'owners':
                     if (not state['plan'] or not state['plan']['hasFaceIds'] or state['owners_received'] or
@@ -289,17 +367,24 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     with open_path(destination/'face-owners.i32le', 'wb') as file:
                         file.write(body)
                     state['owners_received'] = True
-                elif method in ('rgba', 'ids'):
+                elif method in ('rgba', 'ids', 'coverage'):
                     plan = state['plan']
                     if plan is None or (plan['hasFaceIds'] and not state['owners_received']):
                         raise ValueError('The preview has not provided capture metadata')
                     filenames = ('rgba', 'ids') if plan['hasFaceIds'] else ('rgba',)
+                    if plan['hasTransparentCoverage']:
+                        filenames += ('coverage',)
                     shot, kind = divmod(state['received'], len(filenames))
                     if not index.isdecimal() or int(index) != shot or shot >= len(plan['plan']) or method != filenames[kind]:
                         raise ValueError('Audit sample arrived out of order')
                     label = 'material-ids' if method == 'ids' and plan['hasMaterialIds'] else method
                     raster_path = destination / f'{shot:04d}-{label}.png'
-                    if method == 'ids':
+                    if method == 'coverage':
+                        if len(body) != width*height*4:
+                            raise ValueError('Transparent coverage bytes do not match the capture dimensions')
+                        with open_path(destination/f'{shot:04d}-coverage-rgba8', 'wb') as file:
+                            file.write(body)
+                    elif method == 'ids':
                         if len(body) != width*height*4:
                             raise ValueError('Face ID bytes do not match the capture dimensions')
                         with open_path(raster_path, 'wb') as file:
@@ -312,7 +397,7 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     state['received'] += 1
                 elif method == 'done':
                     plan = state['plan']
-                    if plan is None or state['received'] != len(plan['plan'])*(2 if plan['hasFaceIds'] else 1):
+                    if plan is None or state['received'] != len(plan['plan'])*(1+plan['hasFaceIds']+plan['hasTransparentCoverage']):
                         raise ValueError('Preview ended before every planned sample arrived')
                     clocks = json.loads(body)
                     if not isinstance(clocks, list) or len(clocks) != len(plan['plan']):
@@ -425,6 +510,7 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         if capture['hasFaceIds']:
             with open_path(destination/'face-owners.i32le', 'rb') as file:
                 owners = np.frombuffer(file.read(), dtype='<i4').tolist()
+        transparent_samples = []
         palms = {face for first, last in capture['protectedRanges'] for face in range(first, last)}
 
         material_samples = []
@@ -466,6 +552,11 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                         else:
                             ids = packed - 1
                         ids[codes[..., 3] == 0] = -1
+                if capture['hasTransparentCoverage']:
+                    path = destination/f'{i:04d}-coverage-rgba8'
+                    with open_path(path, 'rb') as source:
+                        counts, grouped = _transparent_sample(rgba, source.read(), owner_array)
+                    transparent_samples.append((counts, grouped, path))
                 yield RenderedSample(str(i), rgba, ids)
 
         audit = audit_rendered_components(witnessed_frames(), owners, protected_faces=palms,
@@ -479,6 +570,10 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                 sample['materialAudit'] = material_samples[i]
                 sample['materialIds'] = f'{i:04d}-material-ids.png'
             sample['rgba'] = f'{i:04d}-rgba.png'
+            if transparent_samples:
+                counts, _, witness = transparent_samples[i]
+                sample['transparentCoverage'] = dict(pixelCounts=dict(counts), witness=witness.name,
+                                                     witnessSha256=sha256(witness))
             if capture['hasFaceIds'] and owners:
                 sample['faceIds'] = f'{i:04d}-ids.png'
         result["sampleCoverageComplete"] = audit.pop("coverageComplete")
@@ -510,10 +605,21 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         material_status = (
             'fail' if unbound_pixels or unknown_texels else
             'unassessed' if not available or not atlas_evidence or not visible_pixels or unavailable_pixels else 'pass')
+        transparent_totals = Counter()
+        transparent_groups = Counter()
+        for counts, grouped, _ in transparent_samples:
+            transparent_totals.update(counts)
+            transparent_groups.update(grouped)
+        result['transparentCoverage'] = _transparent_summary(
+            transparent_totals, transparent_groups,
+            sum(bool(counts['confirmedInteriorMatte']) for counts, _, _ in transparent_samples),
+            len(transparent_samples))
         result['materialCoverage'] = dict(status=material_status)
         result['detachedComponents'] = dict(status='fail' if detached_status == 'review_required' else detached_status)
         if material_status == 'fail':
             result['status'] = 'fail'
+        elif transparent_totals['confirmedInteriorMatte']:
+            result['status'] = 'review_required'
         elif detached_status == 'pass' and material_status == 'unassessed':
             result['status'] = 'unassessed'
         result['materialAudit'] = dict(

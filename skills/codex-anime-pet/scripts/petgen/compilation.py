@@ -20,6 +20,7 @@ from .motion_reference import compile_project_motion_overrides
 from .multiview import build_registered_views
 from .part_binding import bind_surface_parts
 from .position_streams import ACTION_SCHEMA, load_position_stream
+from .posed_alpha import registered_surface_alpha
 from .project import SKILL_ROOT, load_project, primary_character, sha256, write_json
 from .quality import create_ledger, summarize, apply_capabilities
 from .rig import build_rig, reconcile_material_seams
@@ -126,6 +127,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         paint = pixels
     else:
         mesh, paint, view_report = build_registered_views(root, project, view_specification, source)
+    alpha_registration = registered_surface_alpha(mesh, source, view_report, frozen_header, project, root)
     inferred_material = mesh.get('inferred_material_available')
     if inferred_material is not None and (inferred_material.shape != (len(mesh['triangles']),)
                                           or inferred_material.dtype.kind != 'b'):
@@ -468,7 +470,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         header = save_npz(target / "models" / (outfit_id + ".npz"), {**mesh, **rig},
                           metadata=dict(geometryKind=frozen_header['geometryKind'] if frozen_header else view_report['geometryKind'] if view_report else "owner-split-compact-front", geometryInterpolationApproximate=True,
                                         sourceSha256=source["sha256"], sourceReference=image_id, outfitId=outfit_id,
-                                        hiddenGeometry="unknown-unsupplied", completeModelPassed=False))
+                                        hiddenGeometry="unknown-unsupplied", completeModelPassed=False,
+                                        **({'registeredSurfaceAlpha': alpha_registration} if alpha_registration else {})))
         texture = target / "textures" / "source.png"
         texture.parent.mkdir()
         Image.fromarray(paint).save(texture)
@@ -566,6 +569,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                     angular_pixels = np.concatenate([angular_pixels, *depths])
                 Image.fromarray(angular_pixels).save(native(destination), compress_level=3)
             directional_paint['textureSha256'] = sha256(destination)
+            if directional_paint['matte'] and alpha_registration:
+                directional_paint['registeredSurfaceAlpha'] = True
             if view_interpolation == 'bidirectional-flow':
                 from .view_flow import bake_view_flow
                 with Image.open(native(destination)) as paint_image:
