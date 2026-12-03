@@ -287,6 +287,10 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
         return result
 
     changes = np.zeros((*eligible.shape, 3))
+    # A smoothed correction may be smaller or point in another direction
+    # than the candidate that passed visibility in all requested cameras.
+    # Retain those original per-frame constraints for the final IK pass.
+    view_constraints = {}
     source_visibility, applied_visibility, depths = [], {}, {}
     for index in np.flatnonzero(eligible.any(axis=1)):
         matrix = world[index]
@@ -311,6 +315,8 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
             if oblique:
                 hand_points = matrix[chain[2], :3, 3] + hand
                 audit_entry['additionalViews'] = view_audit(hand_points, hand_points + delta, oblique)
+                baseline = np.array([before[1], *(view['before'][1] for view in audit_entry['additionalViews'])])
+                view_constraints[index, side] = baseline, depth, oblique
             source_visibility.append(audit_entry)
             if delta.any():
                 depths[index] = depth, oblique
@@ -324,8 +330,37 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
             if contact.any():
                 distance = distance_transform_edt(~contact)
                 ease = np.clip((distance - 1.) / 4., 0., 1.)
-                output[start:end, side] *= (ease ** 2 * (3. - 2. * ease))[:, None]
+                envelope = (ease ** 2 * (3. - 2. * ease))[:, None]
+                output[start:end, side] *= envelope
+                changes[start:end, side] *= envelope
     output[np.linalg.norm(output, axis=2) < .35] = 0.
+
+    for (index, side), (baseline, depth, oblique) in view_constraints.items():
+        smooth, fitted = output[index, side], changes[index, side]
+        if np.array_equal(smooth, fitted):
+            continue
+        a, b, c = chains[side]
+        matrix = world[index]
+        shoulder, elbow, wrist = matrix[[a, b, c], :3, 3]
+        # Prefer the smoothed target whenever it still passes. Try the
+        # smallest restoration of the fitted target, comparing the actual
+        # reachable two-bone solution at each step.
+        candidates = np.linspace(smooth, fitted, 5)
+        points = np.array([two_bone_ik(shoulder, wrist + delta, *lengths[side], elbow)[1]
+                           for delta in candidates])
+        posed_hands = points[:, None] + hands[side] @ matrix[c, :3, :3].T
+        scores = np.stack([projected_hand_visibility(posed_hands, depth, scale, offset)[1], *(
+            projected_hand_visibility(project(posed_hands), raster, scale, offset)[1]
+            for project, raster in oblique)])
+        retained = (scores >= np.minimum(baseline, .64)[:, None] - .025).all(axis=0)
+        worst = scores.min(axis=0)
+        # Near known contacts the attenuated target can be weaker than the
+        # original fit, so preserve that achievable gain without undoing the
+        # contact envelope.
+        required = min(worst[-1], max(.60, baseline.min() + .15))
+        valid = np.flatnonzero(retained & (worst >= required))
+        if len(valid):
+            output[index, side] = candidates[valid[0]]
 
     corrections = []
     for index in np.flatnonzero(output.any(axis=(1, 2))):
