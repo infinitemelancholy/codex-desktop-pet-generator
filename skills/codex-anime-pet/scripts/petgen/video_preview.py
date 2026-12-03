@@ -14,11 +14,15 @@ from urllib.parse import urlencode, urlsplit
 
 from .deployment import PreviewHandler, _build, preview_server
 from .project import sha256
+from .webm_alpha import LOSSLESS_PLANE, VP9_OUTPUT, mux_lossless_alpha
 from .windows_paths import is_file, makedirs, native, read_text, replace, resolve
 
 FPS = 60
 WIDTH, HEIGHT = 1920, 1080
 ALPHA_FRAME_SIZE = (456, 494)
+_ALPHA_VIDEO_FILTER = ('[0:v]split[color][alpha];[color]format=yuv420p[yuv];'
+                       '[alpha]alphaextract,split[mask][opacity];[yuv][mask]alphamerge[packed];'
+                       '[opacity]scale=in_range=pc:out_range=pc,format=yuv420p[plane]')
 
 _CAPTURE_SCRIPT = """
 <script>
@@ -310,11 +314,17 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
          TemporaryDirectory(prefix='petgen-video-browser-', ignore_cleanup_errors=True) as profile, \
          TemporaryFile() as errors, preview_server(target, handler=VideoHandler) as server:
         partial = Path(workspace)/('capture'+extension)
-        options = ['-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', '0', '-crf', '18',
-                   '-deadline', 'good', '-cpu-used', '5', '-row-mt', '1', '-auto-alt-ref', '0', '-g', '60'] if alpha else [
-                   '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']
-        encoder = subprocess.Popen([ffmpeg, '-v', 'error', '-nostdin', '-f', 'image2pipe', '-framerate', str(FPS),
-            '-i', '-', '-an', *options, native(partial)],
+        encoding = [ffmpeg, '-v', 'error', '-nostdin', '-f', 'image2pipe', '-framerate', str(FPS), '-i', '-']
+        if alpha:
+            color_capture = Path(workspace)/'color.webm'
+            alpha_capture = Path(workspace)/'alpha.webm'
+            encoding += ['-filter_complex', _ALPHA_VIDEO_FILTER,
+                         '-map', '[packed]', '-an', *VP9_OUTPUT, '-pix_fmt', 'yuva420p', '-crf', '18',
+                         native(color_capture), '-map', '[plane]', '-an', *VP9_OUTPUT, *LOSSLESS_PLANE,
+                         native(alpha_capture)]
+        else:
+            encoding += ['-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', native(partial)]
+        encoder = subprocess.Popen(encoding,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, creationflags=hidden)
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -340,6 +350,9 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
             if encoder.wait(timeout=45):
                 errors.seek(0)
                 raise RuntimeError('FFmpeg video encoding failed: '+errors.read().decode(errors='replace').strip())
+            if alpha:
+                mux_lossless_alpha(ffmpeg, color_capture, alpha_capture, partial,
+                                   frames=progress['frames'], hidden=hidden)
             rendered_seconds = progress['frames']/FPS
             result = dict(path=str(destination), action=action_id, outfit=outfit_id or default_outfit, width=width,
                           height=height, fps=FPS, frames=progress['frames'], seconds=rendered_seconds, yaw=yaw)

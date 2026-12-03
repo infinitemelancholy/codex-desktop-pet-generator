@@ -468,6 +468,8 @@
       if(entry.directionalFlowURL)scene.directionalFlow.textureURL=entry.directionalFlowURL;
       if(entry.directionalCutoutURL)scene.directionalCutout.textureURL=entry.directionalCutoutURL;
       if(entry.frontUnderpaintURL)scene.frontUnderpaint.textureURL=entry.frontUnderpaintURL;
+      if(entry.materialEvidenceFrontURL)scene.materialEvidence.front.textureURL=entry.materialEvidenceFrontURL;
+      if(entry.materialEvidenceBackURL)scene.materialEvidence.back.textureURL=entry.materialEvidenceBackURL;
       const groups=[scene.expressionMaterials||{},...(scene.expressionMaterialGroups||[]).map(group=>group.materials)];
       for(const resource of entry.materialURLs||[])groups[resource.groupIndex][resource.material].textureURL=resource.url;
       if(entry.scenePath)sourceResourceHashes[entry.scenePath]=hashed[0];

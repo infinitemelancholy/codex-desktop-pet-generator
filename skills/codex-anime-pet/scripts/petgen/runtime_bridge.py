@@ -173,6 +173,12 @@ class RuntimeBridge:
             asset = prefix + '-back'
             self.texture_paths[asset] = self._resource(str(base / scene['backTextureURL']))
             paints['backTexture'] = asset
+        for side, field in (('front', 'materialEvidenceFront'), ('back', 'materialEvidenceBack')):
+            if side in scene.get('materialEvidence', {}):
+                asset = prefix + '-material-evidence-' + side
+                record = scene['materialEvidence'][side]
+                self.texture_paths[asset] = self._resource(str(base / record['textureURL']))
+                paints[field] = asset
         return names, paints
 
     @staticmethod
@@ -189,6 +195,10 @@ class RuntimeBridge:
         for key, asset in paints.items():
             if key == 'backTexture':
                 scene['backTextureURL'] = asset_base + asset
+            elif key in ('materialEvidenceFront', 'materialEvidenceBack'):
+                side = 'front' if key == 'materialEvidenceFront' else 'back'
+                evidence = scene['materialEvidence']
+                scene['materialEvidence'] = {**evidence, side: {**evidence[side], 'textureURL': asset_base + asset}}
             else:
                 scene[key] = {**source[key], 'textureURL': asset_base + asset}
         return scene
