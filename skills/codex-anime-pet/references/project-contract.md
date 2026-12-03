@@ -578,8 +578,11 @@ or one `observationIndices` entry per frame. Providing both verifies the
 chosen track for each index. Review the same dancer on both sides of each
 cut and record the shot IDs on the observations. Fitting restarts at each
 segment, so a fast camera change cannot produce intermediate poses. For an
-empty closing shot, use `mode: "hold-last"` to retain the previous pose
-through the recorded source exposure. The receipt identifies the held pose.
+empty span, use `mode: "hold-last"` to keep the preceding observed pose.
+An empty lead-in uses the first observed pose. Each empty exposure keeps
+its original timestamp and records the source ID supplying its pose.
+A single-shot `actorTrackId` selection also covers empty frames this way.
+Explicitly select the performer in each shot when the camera cuts.
 
 For a branching joint whose side landmarks reverse order during a turn,
 `aimChildren` can bind its in-plane orientation to one mapped direct child.

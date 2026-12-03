@@ -185,7 +185,7 @@ def guard_motion_continuity(baseline, fitted, source_frames, selected_observatio
                 descendants.add(joint)
         stable, matched = _source_wrist(source_frames, selected_observations, side, elapsed)
         arm = dict(chain=(shoulder, elbow, wrist), palm=palm, descendants=sorted(descendants),
-                   stable=stable, matched=matched, forearm=rig["bone_lengths"][wrist])
+                   stable=stable, matched=matched, forearm=np.linalg.norm(rig["joint_offsets"][wrist]))
         arm["referenceTurns"] = _projected_turns(base, arm, elapsed)
         arms[side] = arm
 
@@ -210,12 +210,11 @@ def guard_motion_continuity(baseline, fitted, source_frames, selected_observatio
     changed = ~rejected & np.any(np.abs(poses - base) > 1e-8, axis=(1, 2, 3))
     rows, evidence = [], []
     name_to_index = {name: index for index, name in enumerate(names)}
-    held_frames = 0
+    held = []
     for i, (old_row, new_row) in enumerate(zip(old[:-1], new[:-1], strict=True)):
-        if old_evidence and old_evidence[i].get("inferenceKind") == "held-last-pose":
-            held_frames += 1
-            rows.append({**old_row, "localRotations": rows[-1]["localRotations"],
-                         "jointMatrices": rows[-1]["jointMatrices"]})
+        if old_evidence and "heldFromSourceFrameId" in old_evidence[i]:
+            held.append(i)
+            rows.append(old_row)
             evidence.append(old_evidence[i])
         elif changed[i]:
             rows.append({**new_row, "localRotations": rotations[i].tolist(),
@@ -236,6 +235,11 @@ def guard_motion_continuity(baseline, fitted, source_frames, selected_observatio
             rows.append(old_row)
             if old_evidence:
                 evidence.append(old_evidence[i])
+    if held:
+        final_poses = {row["sourceFrameId"]: row for row in rows}
+        for index in held:
+            pose = final_poses[evidence[index]["heldFromSourceFrameId"]]
+            rows[index] = {**rows[index], "localRotations": pose["localRotations"], "jointMatrices": pose["jointMatrices"]}
     rows.append({**new[-1], "localRotations": rows[-1]["localRotations"],
                  "jointMatrices": rows[-1]["jointMatrices"]})
     attempted_mask = np.any(np.abs(target - base) > 1e-8, axis=(1, 2, 3))
@@ -243,7 +247,7 @@ def guard_motion_continuity(baseline, fitted, source_frames, selected_observatio
                   attemptedSourceFrames=int(attempted_mask.sum()),
                   revertedToBaselineSourceFrames=int((attempted_mask & ~changed).sum()),
                   changedSourceFrames=int(changed.sum()), revertedSourceFrames=int(rejected.sum()),
-                  heldSourceFrames=held_frames,
+                  heldSourceFrames=len(held),
                   estimatedDepthJointSamples=sum(len(row.get("worldEstimatedDepthJoints", ())) for row in evidence),
                   weakSourceObservationsBySide={side: int((~arm["matched"]).sum()) for side, arm in arms.items()})
     return {**fitted, "frames": rows, **({"observationEvidence": evidence} if old_evidence else {})}, report

@@ -139,6 +139,18 @@ class MotionReferenceTest(unittest.TestCase):
         root_positions = [row['jointMatrices'][0][12:15] for row in multi['frames']]
         self.assertEqual(root_positions[-3:], [[3.25, -2.5, 0.]] * 3)
         self.assertEqual(root_positions[0], [0., 0., 0.])
+        # A dancer enters after two empty source exposures, then leaves at the end.
+        for row in frames[:2]:
+            row.update(observations=[], detectionState='none')
+        segments[0] = dict(firstFrame=10, lastFrame=11, mode='hold-last')
+        entered = _compile_source_segments(frames, segments, rig, dict(root="shoulder", tip="wrist"),
+                                           sample_mode='source-continuous')
+        self.assertEqual([row['timeMs'] for row in entered['frames']], [0,20,80,120,240,280])
+        self.assertEqual([row['heldFromSourceFrameId'] for row in entered['observationEvidence'][:2]],
+                         ['source:2'] * 2)
+        self.assertEqual([row['inferenceKind'] for row in entered['observationEvidence'][:2]], ['held-first-pose'] * 2)
+        _apply_reference_translation(entered, [dict(sourceFrameId='source:2', xy=[4., 2.])])
+        self.assertEqual([row['jointMatrices'] for row in entered['frames'][:3]], [entered['frames'][2]['jointMatrices']] * 3)
         with self.assertRaisesRegex(ValueError, 'cover the final'):
             _compile_source_segments(frames, segments[:-1], rig, dict(root="shoulder",tip="wrist"))
 

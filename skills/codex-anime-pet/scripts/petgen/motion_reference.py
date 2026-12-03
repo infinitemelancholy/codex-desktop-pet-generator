@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
 import importlib.util
+from itertools import groupby
 import json
 import math
 import os
@@ -1021,30 +1022,35 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
     cursor = 0
     start_pts = frames[0]['ptsMs']
     output, evidence, depth_reports = [], [], []
+    held = []
     clip = None
     for segment in segments:
         first, last = segment['firstFrame'], segment['lastFrame']
         if type(first) is not int or type(last) is not int or last < first:
             raise ValueError('Segment bounds must be inclusive source frame indices')
         rows = frames[cursor:cursor + last - first + 1]
-        if not rows or any(row.get('index') != first + i for i, row in enumerate(rows)) or rows[-1]['index'] != last:
+        if (len(rows) != last - first + 1
+                or any(row.get('index', cursor + i) != first + i for i, row in enumerate(rows))):
             raise ValueError('sourceSegments must cover the source in order without gaps or overlaps')
         mode = segment.get('mode', 'observed')
         if mode == 'hold-last':
-            if (not output or any(row['observations'] for row in rows)
-                    or 'actorTrackId' in segment or 'observationIndices' in segment):
-                raise ValueError('hold-last requires a preceding pose and a reviewed span without subject observations')
-            previous, previous_evidence = output[-1], evidence[-1]
+            if any(row['observations'] for row in rows) or 'actorTrackId' in segment or 'observationIndices' in segment:
+                raise ValueError('A held source span must be empty of subject observations and actor selections')
+            # Use the preceding observed pose inside the action, or the first
+            # observed pose for an empty lead-in. Resolve both on the full clock.
+            source = None if clip is None else output[-1].get('sourceFrameId')
+            if source is not None:
+                source = evidence[-1].get('heldFromSourceFrameId', source)
             if options.get('selected_out') is not None:
                 options['selected_out'].extend([None] * len(rows))
             for row in rows:
-                output.append({**previous, 'clockMs': row['ptsMs'], 'sourcePtsMs': row['ptsMs'],
+                held.append(len(output))
+                output.append({'clockMs': row['ptsMs'], 'sourcePtsMs': row['ptsMs'],
                                'timeMs': row['ptsMs'] - start_pts, 'sourceFrameId': row['sourceFrameId'],
                                'interpolationBreakBefore': True})
                 evidence.append(dict(sourceFrameId=row['sourceFrameId'], sourcePtsMs=row['ptsMs'],
-                    detectionState=row['detectionState'], inferenceKind='held-last-pose', jointObservations=[],
-                    heldFromSourceFrameId=previous_evidence.get('heldFromSourceFrameId', previous['sourceFrameId']),
-                    interpolationBreakBefore='no-subject', maximumBoneLengthError=previous_evidence['maximumBoneLengthError']))
+                    detectionState=row['detectionState'], inferenceKind='held-first-pose' if source is None else 'held-last-pose',
+                    jointObservations=[], heldFromSourceFrameId=source, interpolationBreakBefore='no-subject'))
         elif mode == 'observed':
             actor, indices = _select_segment_actor(segment, rows)
             clip = compile_observed_motion(rows, rig, mapping, actor_track_id=actor, observation_indices=indices, **options)
@@ -1063,6 +1069,18 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
         cursor += len(rows)
     if cursor != len(frames):
         raise ValueError('sourceSegments must cover the final source exposure')
+    if clip is None:
+        raise ValueError('A motion needs an observed actor pose to use for held exposures')
+    if held:
+        observed = {row['sourceFrameId']: (pose, row) for pose, row in zip(output, evidence, strict=True)
+                    if 'heldFromSourceFrameId' not in row}
+        first_pose = next(iter(observed))
+        for index in held:
+            row = evidence[index]
+            source = row['heldFromSourceFrameId'] or first_pose
+            pose, source_evidence = observed[source]
+            output[index] = {**pose, **output[index]}
+            row.update(heldFromSourceFrameId=source, maximumBoneLengthError=source_evidence['maximumBoneLengthError'])
     end_pts = frames[-1]['ptsMs'] + frames[-1]['durationMs']
     duration = end_pts - start_pts
     output.append({**output[-1], 'timeMs': duration, 'clockMs': end_pts, 'interpolationBreakBefore': True})
@@ -1084,7 +1102,7 @@ def _apply_reference_translation(clip, translations):
         if (frame_id not in evidence_by_frame or frame_id in offsets or not isinstance(xy, list) or len(xy) != 2
                 or any(type(value) not in (int, float) or not math.isfinite(value) for value in xy)):
             raise ValueError('Root translations require a unique observed frame ID and two finite scene coordinates')
-        if evidence_by_frame[frame_id]['inferenceKind'] == 'held-last-pose':
+        if 'heldFromSourceFrameId' in evidence_by_frame[frame_id]:
             raise ValueError('A held source exposure inherits its last observed root position')
         offsets[frame_id] = xy
         evidence_by_frame[frame_id].update(rootMotionState='registered-planar-offset', rootTranslationXY=xy)
@@ -1168,6 +1186,16 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
         if indices is not None and (not isinstance(indices,list) or len(indices)!=len(frames)
                 or any(type(index) is not int or index<0 or index>=len(frame['observations']) for index,frame in zip(indices,frames))):
             raise ValueError('observationIndices must explicitly select one valid nonnegative index per frame')
+        segments = request.get('sourceSegments')
+        if not segmented and actor is not None and any(not row['observations'] for row in frames):
+            if len({row['shotId'] for row in frames}) != 1:
+                raise ValueError('Select the performer independently in sourceSegments for a multi-shot reference')
+            segments = []
+            for present, group in groupby(enumerate(frames), key=lambda item: bool(item[1]['observations'])):
+                rows = list(group)
+                first, last = (row.get('index', i) for i, row in (rows[0], rows[-1]))
+                selection = dict(actorTrackId=actor) if present else dict(mode='hold-last')
+                segments.append(dict(firstFrame=first, lastFrame=last, **selection))
         mapping=request['jointMap']
         if not isinstance(mapping,dict) or not mapping or any(not isinstance(value,(str,list)) or isinstance(value,str) and not value or isinstance(value,list) and (not value or any(not isinstance(name,str) or not name for name in value)) for value in mapping.values()):
             raise ValueError('jointMap requires explicit target-to-source names or midpoint name lists')
@@ -1227,16 +1255,16 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             from .wrist_clearance import compile_source_pose_corrections
             if model is None:
                 raise ValueError('wristClearance needs a target model and a binding')
-            segments = (request['sourceSegments'] if segmented else
+            wrist_segments = (segments if segments is not None else
                         [dict(firstFrame=frames[0].get('index', 0),
                               lastFrame=frames[-1].get('index', len(frames)-1), **(
                             {'actorTrackId': actor} if actor is not None else {'observationIndices': indices}))])
-            wrist_spec = dict(binding, sourceSegments=segments)
+            wrist_spec = dict(binding, sourceSegments=wrist_segments)
 
         def solve(use_world_depth, selected_out=None):
             settings = dict(options, use_world_depth=use_world_depth, selected_out=selected_out)
-            solved = (_compile_source_segments(frames, request['sourceSegments'], rig, mapping, **settings)
-                      if segmented else compile_observed_motion(frames, rig, mapping, actor_track_id=actor,
+            solved = (_compile_source_segments(frames, segments, rig, mapping, **settings)
+                      if segmented or segments is not None else compile_observed_motion(frames, rig, mapping, actor_track_id=actor,
                                                                 observation_indices=indices, **settings))
             if 'rootTranslations' in request:
                 _apply_reference_translation(solved, request['rootTranslations'])
@@ -1298,10 +1326,12 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                     derived.append(dict(sourceFrameId=evidence['sourceFrameId'],**joint))
                 if joint['state'] not in ('observed-2d','derived-midpoint'):
                     uncertain.append(dict(sourceFrameId=evidence['sourceFrameId'],**joint))
+        selection = dict(actorTrackId=actor, observationIndices=indices) if not segmented else {}
+        if segments is not None:
+            selection['sourceSegments'] = segments
         reports[action]=dict(actionId=action,observationReferenceId=reference_id,observationSha256=reference['sha256'],
             targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash,
-            actorSelection=({'sourceSegments': request['sourceSegments']} if segmented
-                            else dict(actorTrackId=actor,observationIndices=indices)),
+            actorSelection=selection,
             sourceFrameCount=len(frames),compiledFrameCount=len(clip['frames']),durationMs=clip['durationMs'],
             sampleMode=clip['sampleMode'],
             interpolationBreakCount=sum('interpolationBreakBefore' in row for row in clip['observationEvidence']),

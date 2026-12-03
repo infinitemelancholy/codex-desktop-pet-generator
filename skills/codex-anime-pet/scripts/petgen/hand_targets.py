@@ -13,7 +13,7 @@ def apply_pose_corrections(clip, rig, rows):
     for row in rows:
         source = row['sourceFrameId']
         if (source not in evidence or source in corrections
-                or evidence[source].get('inferenceKind') == 'held-last-pose'):
+                or 'heldFromSourceFrameId' in evidence[source]):
             raise ValueError('Pose corrections require unique observed source frames')
         rotations = {}
         authored_rotations = row.get('localRotations', {})
@@ -89,7 +89,7 @@ def apply_hand_targets(clip, rig, specification):
     targets = {}
     for row in specification['frames']:
         source = row['sourceFrameId']
-        if source not in anchors or source in targets or anchors[source]['inferenceKind'] == 'held-last-pose':
+        if source not in anchors or source in targets or 'heldFromSourceFrameId' in anchors[source]:
             raise ValueError('Hand targets must identify unique observed frames')
         for side, point in row['hands'].items():
             if side not in chains or not isinstance(point, dict):
