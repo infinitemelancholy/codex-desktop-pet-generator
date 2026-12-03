@@ -39,6 +39,8 @@ class SkillInstallRecoveryTest(unittest.TestCase):
             home, backups = (Path(directory).resolve() / name for name in ('codex', 'backups'))
             installed = install_skill.install(SKILL_SOURCE, home, backups)
             target = Path(installed['target'])
+            audit_script = Path('assets/audit/stream_appearance.js')
+            self.assertEqual((target / audit_script).read_bytes(), (SKILL_SOURCE / audit_script).read_bytes())
             rename = install_skill.fs.rename
 
             def overlap(source, destination):

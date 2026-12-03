@@ -29,6 +29,11 @@
  #notice,#render-error{margin:12px 0 0;color:#784128;font-size:14px}
  details{margin-top:14px;color:#3e524f}
  summary{width:fit-content;cursor:pointer}
+ #torso-coverage h2{font-size:1rem;margin:12px 0 4px}
+ #torso-coverage p{margin:4px 0}
+ #torso-intervals{max-height:16rem;overflow:auto;padding:2px 2px 2px 24px}
+ #torso-intervals li{margin-block:4px}
+ #torso-intervals button{text-align:left;font-variant-numeric:tabular-nums}
  pre{max-height:18rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
  [data-petgen-action-picker]{align-self:end;margin-block:2px}
  @media(max-width:520px){.stage{min-height:285px;padding:10px}.controls{padding:12px}.range{flex-basis:100%}}
@@ -56,7 +61,14 @@
    <label>Background <select id="background"><option value="checker">Checker</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div>
  </div>
- <details id="diagnostics"><summary>Developer details</summary><pre id="status"></pre></details>
+ <details id="diagnostics"><summary>Developer details</summary>
+  <section id="torso-coverage" aria-labelledby="torso-title" hidden>
+   <h2 id="torso-title">Torso direction</h2>
+   <p id="torso-summary"></p>
+   <ol id="torso-intervals"></ol>
+  </section>
+  <pre id="status"></pre>
+ </details>
 </main>
 <script src="expression-runtime.js"></script><script src="model-renderer.js"></script><script src="motion-runtime.js"></script><script src="transition-runtime.js"></script><script src="action-position-runtime.js"></script><script src="native-player.js"></script><script src="action-picker.js"></script><script>
 'use strict';
@@ -161,6 +173,48 @@ window.previewReady=(async()=>{
  let lastControlsAt=-Infinity,detailsTimer;
  const canBridge=Boolean(sampler&&idle&&!positionFrames&&globalThis.PetTransitionRuntime);
  const clip=(id=action.value)=>actionPositions?actionPositions.clips[id]:positionFrames&&id==='position-snapshots'?{durationMs:positionFrames.at(-1).timeMs,loop:false}:motions?.actions[id]??null;
+ const torsoCoverage=document.querySelector('#torso-coverage'),torsoSummary=document.querySelector('#torso-summary');
+ const torsoIntervals=document.querySelector('#torso-intervals');
+ const torsoReasons={
+  'held-first-pose':'Borrowed the first available pose',
+  'held-last-pose':'Held the last available pose',
+  'low-confidence':'Low-confidence landmarks',
+  'unverified-subject':'Subject could not be verified',
+  'no-torso-direction':'No observed torso direction',
+ };
+ const torsoStates={observed:'Observed',bridged:'Bridged',unmeasured:'Unmeasured'};
+ const unavailableTorso={
+  'no-continuous-source':'The action has no continuous source exposures.',
+  'no-explicit-torso-direction':'The action has no explicit torso direction mapping.',
+  'no-source-exposure-clock':'Source exposure IDs or timestamps are unavailable.',
+ };
+ const formatMs=new Intl.NumberFormat('en',{maximumFractionDigits:3,useGrouping:false});
+ function refreshTorsoCoverage(){
+  const current=clip(),coverage=current?.torsoDirectionCoverage;
+  torsoCoverage.hidden=!coverage&&!current?.observationEvidence;
+  torsoIntervals.replaceChildren();
+  if(torsoCoverage.hidden)return;
+  if(coverage?.status!=='assessed'){
+   torsoSummary.textContent='Not assessable. '+(unavailableTorso[coverage?.reason]??'This build has no recorded torso coverage.');
+   return;
+  }
+  const {observed,bridged,unmeasured}=coverage.counts;
+  torsoSummary.textContent=`${observed} observed · ${bridged} bridged · ${unmeasured} unmeasured across ${coverage.frameCount} source exposures.`;
+  const fragment=document.createDocumentFragment();
+  for(const {state,reason,first,last,heldFromSourceFrameId} of coverage.intervals){
+   const item=document.createElement('li'),jump=document.createElement('button');
+   const span=(lo,hi)=>lo===hi?String(lo):`${lo}–${hi}`;
+   const why=torsoReasons[reason];
+   jump.type='button';
+   jump.textContent=`${torsoStates[state]}${why?' · '+why:''} · ${first.index===last.index?'Frame':'Frames'} ${span(first.index,last.index)} · Source ${span(formatMs.format(first.sourcePtsMs),formatMs.format(last.sourcePtsMs))} ms · Action ${span(formatMs.format(first.actionTimeMs),formatMs.format(last.actionTimeMs))} ms`;
+   jump.title=[...new Set([first.sourceFrameId,last.sourceFrameId,heldFromSourceFrameId&&'Borrowed '+heldFromSourceFrameId].filter(Boolean))].join('\n');
+   jump.addEventListener('click',()=>{
+    pause();once=false;liveMotion=null;elapsedMs=first.actionTimeMs;draw();refreshDetails();
+   });
+   item.append(jump);fragment.append(item);
+  }
+  torsoIntervals.replaceChildren(fragment);
+ }
  function packetAt(id,current,atMs){
   if(actionPositions&&current)return PetNativePlayer.samplePositionPacket(current.entry,atMs);
   if(positionFrames)return PetNativePlayer.samplePositionPacket(positionEntry,atMs);
@@ -180,7 +234,7 @@ window.previewReady=(async()=>{
  }
  function toggleDetails(){
   clearInterval(detailsTimer);
-  if(diagnostics.open){refreshDetails();detailsTimer=setInterval(refreshDetails,500);}
+  if(diagnostics.open){refreshDetails();refreshTorsoCoverage();detailsTimer=setInterval(refreshDetails,500);}
  }
  function refreshControls(force){
   const now=performance.now();
@@ -242,7 +296,7 @@ window.previewReady=(async()=>{
   }
  }
  function pause(){playing=false;lastTimestamp=null;if(raf!==null){cancelAnimationFrame(raf);raf=null;}play.textContent='Play';}
- function setAction(id){action.value=id;elapsedMs=0;const current=clip();play.disabled=!current;seek.disabled=!current;seek.max=String(current?.durationMs??0);}
+ function setAction(id){action.value=id;elapsedMs=0;const current=clip();play.disabled=!current;seek.disabled=!current;seek.max=String(current?.durationMs??0);if(diagnostics.open)refreshTorsoCoverage();}
  function selectAction(id){pause();once=false;liveMotion=null;setAction(id);}
  function start(){const current=clip();if(!current)return;if(elapsedMs>=current.durationMs)elapsedMs=0;playing=true;lastTimestamp=null;play.textContent='Pause';if(raf===null)raf=requestAnimationFrame(tick);}
  function startLiveMotion(id,phaseMs){

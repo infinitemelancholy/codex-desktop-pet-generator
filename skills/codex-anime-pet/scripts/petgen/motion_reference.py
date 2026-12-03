@@ -1315,6 +1315,10 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 if any((axis + row[child]) @ axis <= 0 for row in adjusted_frames.values()):
                     raise ValueError('A source pose stretch must keep positive axial length: '+names[child])
             clip['skinStretchChildren'] = pairs
+        from .torso_direction import summarize_torso_direction
+        clip['torsoDirectionCoverage'] = summarize_torso_direction(
+            clip, frames, rig, mapping, aim_children=options.get('aim_children'),
+            aim_spans=options.get('aim_spans'))
         clip.update(observationReferenceId=reference_id,observationSha256=reference['sha256'],
                     targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash)
         actions[action]=clip
@@ -1330,6 +1334,7 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
         if segments is not None:
             selection['sourceSegments'] = segments
         reports[action]=dict(actionId=action,observationReferenceId=reference_id,observationSha256=reference['sha256'],
+            torsoDirectionCoverage=clip['torsoDirectionCoverage'],
             targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash,
             actorSelection=selection,
             sourceFrameCount=len(frames),compiledFrameCount=len(clip['frames']),durationMs=clip['durationMs'],

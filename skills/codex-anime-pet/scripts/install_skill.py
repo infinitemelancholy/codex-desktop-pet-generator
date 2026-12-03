@@ -18,7 +18,7 @@ from petgen.project_lock import project_write_lock
 from petgen.publication import inspect_text, selected
 
 NAME = "codex-anime-pet"
-SOURCE_DIRS = ("agents/", "references/", "scripts/", "assets/runtime/")
+SOURCE_DIRS = ("agents/", "references/", "scripts/", "assets/runtime/", "assets/audit/")
 
 
 def inventory(root):
@@ -63,7 +63,7 @@ def install(source: Path, codex_home: Path, backup_root: Path) -> dict:
         files.append(relative)
     if findings:
         raise ValueError("Source publication scan failed: " + json.dumps(findings))
-    required = {"SKILL.md", "agents/openai.yaml", "scripts/pet.py"}
+    required = {"SKILL.md", "agents/openai.yaml", "scripts/pet.py", "assets/audit/stream_appearance.js"}
     required.update("assets/runtime/" + name for name in MODEL_RUNTIME_FILES)
     if missing := sorted(required.difference(files)):
         raise ValueError("Source lacks required skill files: " + ", ".join(missing))
