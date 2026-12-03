@@ -19,6 +19,7 @@ from .rig_motion import compile_project_rig_motion_overrides
 from .motion_reference import compile_project_motion_overrides
 from .multiview import build_registered_views
 from .part_binding import bind_surface_parts
+from .motion_bounds import RENDER_BOUNDS_MODE, derive_solo_render_bounds
 from .position_streams import ACTION_SCHEMA, load_position_stream
 from .posed_alpha import registered_surface_alpha
 from .project import SKILL_ROOT, load_project, primary_character, sha256, write_json
@@ -996,6 +997,12 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             if len(channels) > 16:
                 raise ValueError('The renderer supports up to sixteen active morph channels')
             surface['modelSha256'] = sha256(target / 'models' / (outfit_id + '.npz'))
+        if stream is None and (override_report or rig_override_report) and not scene.get('frontContactFaces'):
+            fitted_bounds = derive_solo_render_bounds(mesh, rig, motions, scene['imageSize'],
+                                                      scene.get('renderBounds'), scene.get('expressionMorphs'),
+                                                      motion_library.get('transitionGround'))
+            if fitted_bounds is not None:
+                scene.update(renderBounds=fitted_bounds, renderBoundsMode=RENDER_BOUNDS_MODE)
         write_json(target / "recipe" / "descriptor.json", raw_descriptor)
         np.save(target / "recipe" / "owners.npy", owners, allow_pickle=False)
         if material_evidence_refs:
