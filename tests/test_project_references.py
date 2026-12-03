@@ -91,3 +91,11 @@ def test_revised_proportions_and_selected_images_create_distinct_requests(tmp_pa
     second = prepare_request(project, image_reference_ids=[original, canonical])
     assert first["references"] == [canonical, original]
     assert first["id"] != second["id"]
+
+    args = ["prepare", "--project", str(project), "--image-reference", canonical, "--surface-target"]
+    assert main([*args, "right profile at 90 degrees"]) == 0
+    profile = json.loads(capsys.readouterr().out)
+    assert main([*args, "reverse of the left cuff, looking into its opening"]) == 0
+    lining = json.loads(capsys.readouterr().out)
+    assert profile["id"] != lining["id"] and lining["references"] == [canonical]
+    assert lining["surfaceTarget"] in lining["instructions"]

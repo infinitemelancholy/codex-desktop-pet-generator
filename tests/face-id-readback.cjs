@@ -29,6 +29,7 @@ async function inspectFaces() {
     190,40,60,128, 40,190,60,255, 200,80,160,64, 100,140,200,192, 0,0,0,0,
   ]);
   const faintDirection = await png([40,100,20,1, 40,100,20,1]);
+  const reverseAtlas = await png([36,137,210,255, 202,76,30,255]);
   const uv = column => [(column + .5)/5,.5];
   const base = {
     imageSize:[8,8], textureSize:[5,1], textureURL:'paint.png', joint_rest:[[0,0,0]],
@@ -40,18 +41,30 @@ async function inspectFaces() {
   };
 
   function pixel(bytes, x, y) { return Array.from(bytes.slice(4*(y*size+x),4*(y*size+x+1))); }
-  async function run(scene, packet, points) {
+  async function run(scene, packet, points, restore = false) {
     const result = {};
     for (const faceIds of [false,true]) {
       const canvas = Object.assign(document.createElement('canvas'), {width:size,height:size});
       const renderer = await PetModelRenderer.create(canvas, scene, {
         faceIds, baseURL:'https://fixture.invalid/',
-        fetchResource:url=>new Response(url.pathname==='/direction.png'?faintDirection:atlas),
+        fetchResource:url=>new Response(url.pathname==='/reverse.png'?reverseAtlas:url.pathname==='/direction.png'?faintDirection:atlas),
       });
       const gl = canvas.getContext('webgl2');
       try {
         if (!renderer.render(packet) || gl.getError()) throw Error('Face ID fixture did not draw');
         const bytes = renderer.readPixels();
+        if (restore) {
+          const notice = event => new Promise(resolve=>canvas.addEventListener(event,resolve,{once:true}));
+          const context = gl.getExtension('WEBGL_lose_context'), lost = notice('webglcontextlost');
+          context.loseContext();
+          await lost;
+          await new Promise(resolve=>setTimeout(resolve,100));
+          const restored = notice('webglcontextrestored');
+          context.restoreContext();
+          await restored;
+          if (!renderer.render(packet) || gl.getError() ||
+            !renderer.readPixels().every((byte,i)=>byte===bytes[i])) throw Error('Separate atlas changed after context restore');
+        }
         const read = Object.fromEntries(Object.entries(points).map(([name,[x,y]])=>[name,pixel(bytes,x,y)]));
         const alpha = Array.from(bytes).filter((_,i)=>i%4===3);
         if (faceIds) {
@@ -84,6 +97,22 @@ async function inspectFaces() {
     backFaceUV, backKnownFaces:codeTriangles.map(()=>true),
   }, {worldPositions,yaw:Math.PI}, {first:[9,8],second:[30,20],outside:[1,1]});
 
+  const oldBackUV = shared.triangles.map(face=>face.map(()=>uv(0)));
+  const originalBack = {
+    ...shared, backFaceUV:oldBackUV, backKnownFaces:[true,false],
+    filteredMaterialOwners:[1], vertex_owners:[1,1,1,1], face_owners:[1,1],
+    opaqueBackingOwners:[1],
+  };
+  const independentBack = {
+    ...originalBack, backTextureURL:'reverse.png', backTextureSha256:'1'.repeat(64),
+    backTextureSize:[2,1], backFaceUV:shared.triangles.map(face=>face.map(()=>[.25,.5])),
+    backKnownFaces:[false,false], inferredBackMaterialAvailable:[true,false],
+  };
+  samples.legacyBackFront = await run(originalBack, {}, sharedPoints);
+  samples.reverseAtlasFront = await run(independentBack, {}, sharedPoints);
+  const rearPoints = {first:[11,8],second:[23,20],outside:[1,1]};
+  samples.legacyBackRear = await run(originalBack, {yaw:Math.PI}, rearPoints);
+  samples.reverseAtlasRear = await run(independentBack, {yaw:Math.PI}, rearPoints, true);
   const triangle = [[-.5,-.5],[7.5,-.5],[-.5,7.5]];
   const frontParts = [[-.5,-.5],[3.5,-.5],[-.5,3.5],[3.5,-.5],[7.5,-.5],[3.5,3.5]];
   const positions = [...triangle.map(p=>[...p,0]), ...frontParts.map(p=>[...p,2])];
@@ -140,6 +169,13 @@ test('the WebGL2 audit preserves coverage and writes the visible RGB24 triangle 
     const {shared,world,backing,transparent,quantized}=result.samples;
     for (const sample of Object.values(result.samples)) assert(sample.alphaMatches);
     assert.deepEqual(shared.ids, {first:[1,0,0,128],second:[2,0,0,128],outside:[0,0,0,0]});
+    const {legacyBackFront,reverseAtlasFront,legacyBackRear,reverseAtlasRear}=result.samples;
+    assert.deepEqual(reverseAtlasFront,legacyBackFront);
+    assert.deepEqual(reverseAtlasRear.paint.first,[36,137,210,255]);
+    assert.deepEqual(reverseAtlasRear.ids.first,[1,0,0,255]);
+    assert.deepEqual(reverseAtlasRear.paint.second,legacyBackRear.paint.second);
+    assert.deepEqual(reverseAtlasRear.ids.second,legacyBackRear.ids.second);
+    assert.notDeepEqual(reverseAtlasRear.paint.first,legacyBackRear.paint.first);
     assert.equal(shared.normalVertices,4);
     assert.equal(shared.auditVertices,6);
     assert.deepEqual(world.ids, {first:[0,1,0,255],second:[1,0,1,255],outside:[0,0,0,0]});

@@ -141,6 +141,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                 or back_known.shape != (len(mesh['triangles']),) or back_known.dtype.kind != 'b'):
             raise ValueError('Back material needs atlas UV per triangle corner and availability booleans per face')
     inferred_back_material = mesh.get('inferred_back_material_available')
+    reverse_paint = mesh.get('back_material_atlas')
+    if reverse_paint is not None and (not back_fields or reverse_paint.ndim != 3
+                                      or reverse_paint.shape[2] != 4 or reverse_paint.dtype != np.uint8
+                                      or min(reverse_paint.shape[:2]) < 1):
+        raise ValueError('A separate reverse atlas requires RGBA8 pixels and registered back-face UVs')
     if inferred_back_material is not None:
         if not back_fields:
             raise ValueError('Inferred back material requires explicit back_face_uv and back_known_faces')
@@ -461,6 +466,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         texture = target / "textures" / "source.png"
         texture.parent.mkdir()
         Image.fromarray(paint).save(texture)
+        if reverse_paint is not None:
+            reverse_texture = texture.with_name('reverse.png')
+            Image.fromarray(reverse_paint).save(native(reverse_texture))
         fallback_texture = texture
         if 'material_atlas' in mesh:
             fallback_texture = texture.with_name("front.png")
@@ -566,7 +574,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             spec_root = specification.parent
             view_recipe = target / 'recipe' / 'views'
             makedirs(view_recipe, exist_ok=True)
-            for view in frozen_views['views']:
+            for view in [*frozen_views['views'], *frozen_views.get('backMaterials', [])]:
                 reference_id = view['referenceId']
                 source_view = next(item for item in project['references'] if item['id'] == reference_id)
                 source_target = view_recipe / (reference_id+'-source.png')
@@ -903,6 +911,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                      completeModelPassed=False, fullActionPassed=False)
         if not back_fields and 'material_atlas' not in mesh and 'face_source_index' not in mesh:
             scene['mipmappedSource'] = True
+        if reverse_paint is not None:
+            scene.update(backTextureURL='textures/reverse.png', backTextureSha256=sha256(reverse_texture),
+                         backTextureSize=[reverse_paint.shape[1], reverse_paint.shape[0]])
         for field in ('filteredMaterialOwners', 'opaqueBackingOwners'):
             if field not in raw_descriptor:
                 continue
@@ -1011,6 +1022,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         selected_sources = [source]
         if view_report:
             ids = {item['referenceId'] for item in view_report['views']}
+            ids.update(item['referenceId'] for item in view_report.get('backMaterials', []))
             selected_sources = [item for item in project['references'] if item['id'] in ids]
             ledger['items']['model:'+outfit_id]['sourceHashes'] = {item['id']:item['sha256'] for item in selected_sources}
         if override_report:

@@ -463,6 +463,7 @@
       const scene=await env.PetModelRenderer.decodeSceneJSON(decoder.decode(sceneBytes),{onPhase:record=>entry.sceneDecodeTimings.push(record)});
       const motions=motionBytes===null?null:JSON.parse(decoder.decode(motionBytes));
       scene.textureURL=entry.textureURL;
+      if(entry.backTextureURL)scene.backTextureURL=entry.backTextureURL;
       if(entry.directionalPaintURL)scene.directionalPaint.textureURL=entry.directionalPaintURL;
       if(entry.directionalFlowURL)scene.directionalFlow.textureURL=entry.directionalFlowURL;
       if(entry.directionalCutoutURL)scene.directionalCutout.textureURL=entry.directionalCutoutURL;

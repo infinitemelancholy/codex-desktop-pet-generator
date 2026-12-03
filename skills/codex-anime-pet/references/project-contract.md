@@ -54,6 +54,28 @@ allowance in source pixels for that view's silhouette constraint. Use zero
 where the silhouette is reliable. The build freezes the map in the recipe.
 Source visibility and paint sampling still use the original RGBA.
 
+The `registrationAudit` in `multiview-report.json` traces canonical foreground pixels
+through the registered cameras. Read `frontSampledPixels` alongside `frontForegroundPixels`.
+The per-view `soleVetoBeyondTolerancePixels` and `witnesses` locate details that one
+view alone would cut away even after a two-pixel allowance. Check that view's camera,
+pose and crop against the original. Use `prepare --kind missing-surfaces --surface-target`
+with a specific view or isolated lining to request a replacement from the original design.
+
+When an action exposes a reverse surface, register an image of that isolated part
+as a `surface` reference for this character and outfit. Add a `backMaterials` list
+to the views specification. Each entry names its `referenceId`, `ownersPath`,
+`ownersSha256`, positive `ownerIds`, an orthographic `camera` and `bounds`
+as two XYZ corners in the same reconstruction units. The camera must describe
+the isolated material image. The registered owner mask uses that image's pixel grid.
+Generated images retain their character-source ancestry. Directly uploaded artwork
+can also supply inferred lining. Set `materialKind` to `observed` only when an
+uploaded or linked reference actually shows the reverse of the part.
+
+The build freezes the source and mask in its recipe. The `backMaterials` report
+lists the affected faces by owner. Reverse paint has its own RGBA atlas and
+per-corner coordinates. Inspect the garment opening in motion, the original
+front, and unregistered parts from both oblique directions before installation.
+
 The view specification can give `chartExtensionDistance` in reconstruction
 units. Within partly visible triangles the compiler extends nearby sampled
 colors. On adjoining unseen faces it samples the perimeter of an observed

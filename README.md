@@ -57,6 +57,14 @@ python $pet render-video --project "<项目目录>" --revision "<构建版本>" 
 
 有多套服装或动作时，用 `--outfit` 和 `--action` 指定。用 `--yaw` 选择导出角度。如需原声，加上 `--audio-source "<该动作登记的原片路径>"`。仅需本地预览网址时，使用 `preview --no-open`。其余命令可通过 `python $pet --help` 查看。
 
+遇到动作中的浮点或拖出的衣片，可用 `audit-appearance` 检查具体姿势。例如下面的命令会保存该动作第 2.5 秒在正面与 45° 的透明截图。支持三角面读回的构建也会记录每个离体区域来自哪些面。
+
+```powershell
+python $pet audit-appearance --project "<项目目录>" --revision "<构建版本>" --action "<动作 ID>" --time-ms 2500 --yaw 0 --yaw 45
+```
+
+多视角构建的 `multiview-report.json` 会标出哪张登记图与正面轮廓冲突。抬臂或转身后露出袖里、领口或裙里时，可以为同一角色和服装补画该部件的反面，再将这张图登记到相应位置。具体的相机、蒙版和来源字段见[多视角构建约定](skills/codex-anime-pet/references/project-contract.md)。
+
 ## 可选模型与开发入口
 
 - **图像分层**　`python skills/codex-anime-pet/scripts/setup_models.py --sam2` 安装 SAM 2。用角色图和语义描述生成部件蒙版，查看结果后可以按区域修正。[分层指南](skills/codex-anime-pet/references/segmentation.md)

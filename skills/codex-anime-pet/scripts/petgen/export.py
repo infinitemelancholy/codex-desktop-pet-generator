@@ -86,17 +86,18 @@ def _outfit_surface(scene, resource_base, resources):
 
     fields = ('positions', 'triangles', 'uv', 'known_faces', 'semantic_known_faces',
               'face_owners', 'vertex_owners', 'backFaceUV', 'backKnownFaces',
-              'inferredMaterialAvailable', 'inferredBackMaterialAvailable', 'imageSize', 'textureSize',
+              'inferredMaterialAvailable', 'inferredBackMaterialAvailable', 'imageSize', 'textureSize', 'backTextureSize',
               'skin_joints', 'skin_weights', 'joint_rest', 'joint_names', 'joint_parents', 'joint_offsets',
               'expressionMorphs', 'gazeEyes', 'filteredMaterialOwners')
-    return (texture_digest(scene['textureURL']), tuple(scene.get(name) for name in fields),
+    back = texture_digest(scene['backTextureURL']) if 'backTextureURL' in scene else None
+    return (texture_digest(scene['textureURL']), back, tuple(scene.get(name) for name in fields),
             materials({key: scene[key] for key in ('directionalPaint', 'directionalFlow', 'directionalCutout', 'frontUnderpaint') if key in scene}),
             materials(scene.get('expressionMaterials', {})),
             [{**item, 'materials': materials(item['materials'])} for item in scene.get('expressionMaterialGroups', [])])
 
 
 def scene_dependencies(scene):
-    dependencies = [(scene, field) for field in ('textureURL', 'motionURL', 'positionStreamURL') if field in scene]
+    dependencies = [(scene, field) for field in ('textureURL', 'backTextureURL', 'motionURL', 'positionStreamURL') if field in scene]
     groups = [scene.get('expressionMaterials', {})]
     groups.extend(group['materials'] for group in scene.get('expressionMaterialGroups', []))
     dependencies.extend((material, 'textureURL') for group in groups
@@ -106,12 +107,15 @@ def scene_dependencies(scene):
 
 
 def _validate_scene_resources(scene, relative, resource_base, resources):
+    back_fields = {'backTextureURL', 'backTextureSha256', 'backTextureSize'}
+    if back_fields.intersection(scene) and not back_fields.issubset(scene):
+        raise ValueError('Independent back texture needs a URL, SHA-256 and size: '+relative)
     for owner, field in scene_dependencies(scene):
         dependency = (resource_base / _relative(owner[field], 'Scene dependency')).as_posix()
         if dependency not in resources:
             raise ValueError(f'Scene dependency is not declared: {relative}: {dependency}')
         expected = owner.get(field.removesuffix('URL')+'Sha256')
-        if expected is not None and expected != resources[dependency]:
+        if (expected is not None or field == 'backTextureURL') and expected != resources[dependency]:
             raise ValueError(f'Scene dependency SHA-256 mismatch: {relative}: {dependency}')
     if 'textureURL' not in scene:
         raise ValueError('Scene requires a texture: '+relative)

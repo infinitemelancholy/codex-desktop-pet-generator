@@ -259,8 +259,12 @@ def build_registered_views(root, project, specification, front_source):
             or not np.array_equal(camera['down'], [0, 1, 0])
             or not np.array_equal(camera['toward'], [0, 0, 1])):
         raise ValueError('Pixel-rig binding requires the canonical front camera basis')
-    hull = build_visual_hull(views, document['bounds'], tuple(document.get('resolution', [80, 104, 72])),
-                             silhouette_alpha_threshold=document.get('silhouetteAlphaThreshold', 0))
+    resolution = tuple(document.get('resolution', [80, 104, 72]))
+    threshold = document.get('silhouetteAlphaThreshold', 0)
+    hull = build_visual_hull(views, document['bounds'], resolution, silhouette_alpha_threshold=threshold)
+    from .view_registration import audit_view_registration
+    registration = audit_view_registration(views, document['bounds'], resolution,
+                                           silhouette_alpha_threshold=threshold)
     # Every source keeps its exact native RGBA samples; atlas packing changes
     # coordinates only. The final opaque texel displays unknown geometry.
     widths = [view['rgba'].shape[1] for view in views]
@@ -282,6 +286,12 @@ def build_registered_views(root, project, specification, front_source):
         uv[selected] = (hull['source_uv'][selected] + [start+.5, .5]) / [atlas.shape[1], atlas.shape[0]]
     atlas, uv, recovered, patch_samples, extended_texels = _bake_partial_charts(hull, views, atlas, uv, extension)
     extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
+    back_fields, back_report = {}, []
+    if 'backMaterials' in document:
+        from .back_material import bind_back_materials, load_back_materials
+        materials = load_back_materials(root, records, document['backMaterials'], specification.parent,
+                                        front_source, {view['sourceId'] for view in views})
+        atlas, uv, back_fields, back_report = bind_back_materials(hull, atlas, uv, materials)
     owners = hull['face_owners'].copy()
     confirmed = owners > 0
     direct = hull['known_faces']
@@ -294,11 +304,12 @@ def build_registered_views(root, project, specification, front_source):
                 material_atlas=atlas.copy(),
                 binding_positions=(hull['positions']-np.asarray(camera['center']))*scale + [*camera['principalPoint'], 0.],
                 binding_vertex_owners=hull['binding_vertex_owners'], binding_triangles=hull['triangles'],
-                shared_grid_ids=hull['triangles'].reshape(-1))
+                shared_grid_ids=hull['triangles'].reshape(-1), **back_fields)
     report = dict(geometryKind='inferred-orthographic-silhouette-hull',
                   frontSourceIndex=next(index for index, view in enumerate(views) if view['view']=='front'),
                   camerasMeasured=False, sharedRestPoseEstablished=False,
-                  views=provenance, unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
+                  views=provenance, registrationAudit=registration,
+                  unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
                   partialMaterialFaces=int(recovered.sum()), partialMaterialSourceTexels=patch_samples,
                   sourceOwnership=dict(
                       confirmedFaces=int(confirmed.sum()),
@@ -312,4 +323,6 @@ def build_registered_views(root, project, specification, front_source):
                   extendedPartialTexels=extended_texels,
                   originalHullVertices=len(hull['positions']), sourceSamplesRescaled=False,
                   physicalAnatomyRecovered=False, completeModelPassed=False)
+    if back_report:
+        report['backMaterials'] = back_report
     return mesh, atlas, report

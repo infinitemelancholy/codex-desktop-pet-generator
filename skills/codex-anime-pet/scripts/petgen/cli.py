@@ -52,6 +52,7 @@ def parser():
                                  help='Imported source reference ID for a local file; repeat for each ancestor')
             command.add_argument('--tool-receipt', help='Tool return receipt or saved receipt reference')
         elif name == 'prepare':
+            command.add_argument('--surface-target', help='Specific missing view or isolated reverse side to generate')
             command.add_argument('--kind', choices=('canonical', 'missing-surfaces', 'semantics', 'motion'), default='missing-surfaces')
             command.add_argument('--character', help='Existing project character ID')
             command.add_argument('--outfit', default='default')
@@ -159,7 +160,8 @@ def dispatch(args):
     if args.command == 'prepare':
         return project.prepare_request(args.project, kind=args.kind,
                     character_id=args.character, outfit_id=args.outfit, motion_reference_id=args.motion_reference,
-                    image_reference_ids=args.image_reference, heads_tall=args.heads_tall)
+                    image_reference_ids=args.image_reference, heads_tall=args.heads_tall,
+                    surface_target=args.surface_target)
     if args.command == 'analyze-motion':
         from .motion_reference import analyze_project_motion
         return analyze_project_motion(args.project, args.reference, args.output,

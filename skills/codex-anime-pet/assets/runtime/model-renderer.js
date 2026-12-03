@@ -376,6 +376,13 @@
   const inferredBackMaterial=scene.inferredBackMaterialAvailable;
   if(inferredBackMaterial!==undefined&&(!backUV||!Array.isArray(inferredBackMaterial)||inferredBackMaterial.length!==scene.triangles.length||inferredBackMaterial.some(x=>typeof x!=='boolean')))throw Error('inferredBackMaterialAvailable requires back material and per-face booleans');
   const backAvailable=inferredBackMaterial===undefined?backKnown:backKnown.map((value,face)=>value||inferredBackMaterial[face]);
+  const separateBack=['backTextureURL','backTextureSha256','backTextureSize'].some(key=>scene[key]!==undefined);
+  if(separateBack&&(!backUV||typeof scene.backTextureURL!=='string'||!scene.backTextureURL||
+     typeof scene.backTextureSha256!=='string'||!(/^[a-f0-9]{64}$/).test(scene.backTextureSha256)||
+     !Array.isArray(scene.backTextureSize)||scene.backTextureSize.length!==2||
+     scene.backTextureSize.some(size=>!Number.isSafeInteger(size)||size<1))){
+   throw Error('Independent back material requires its texture URL, SHA256, size and per-face UV');
+  }
   const skinIds=new Uint32Array(count*4),skinWeights=new Float64Array(count*4);
   for(let i=0;skinned&&i<count;i++){
    const ids=scene.skin_joints[i],weights=scene.skin_weights[i];
@@ -436,6 +443,7 @@
   const cutoutTextureUnit=flowTextureUnit+Number(Boolean(flow));
   const underpaintTextureUnit=cutoutTextureUnit+Number(Boolean(cutoutMask));
   const coverageTextureUnit=underpaintTextureUnit+Number(Boolean(underpaint));
+  const backTextureUnit=coverageTextureUnit+Number(resolveBacking);
   const worldWidth=streamed?Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE),count):0,worldHeight=streamed?Math.ceil(count/worldWidth):0;
   // Material corners can share a GPU vertex only when their complete skin,
   // source UV, owner, visibility and morph response are identical. Keep the
@@ -623,6 +631,7 @@ void main(){vec3 morphed=position;int id=int(vertexId);for(int channel=0;channel
   }).join('\n');
   const fragment=`#version 300 es
 precision highp float;uniform sampler2D paint;${coverage?'uniform float inferredCoverageWeight;':''}${palmMaterials?'uniform vec3 palmMaterial;':''}${upperArms?'uniform float faceMaskOwner;':''}in vec2 sourceUV;in vec2 backSourceUV;flat in float observed;flat in float backObserved;flat in float semanticOwner;out vec4 color;
+${separateBack?'uniform sampler2D backPaint;vec4 surfacePaint(vec2 uv,bool reverse){return reverse?texture(backPaint,uv):texture(paint,uv);}':''}
 ${occlusion?'uniform bool occlusionMask;':''}
 ${faceIds?'flat in highp uint faceCode;':''}
 ${weightAssignments?'in vec3 visibleWeights;':''}
@@ -724,7 +733,7 @@ vec4 paintedLid(sampler2D strip,vec2 q,float weight,float samples){
 `:''}
 bool aperture(vec2 p,int eye){ivec2 span=eyeRanges[eye];bool inside=false;int j=span.y-1;for(int k=0;k<${maxEyePoints};k++){if(k>=span.y)break;vec2 a=eyeOpening[span.x+k],b=eyeOpening[span.x+j];if((a.y>p.y)!=(b.y>p.y)){float crossX=(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x;if(p.x<crossX)inside=!inside;}j=k;}return inside;}
 ${filteredOwners.length?`
-vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy){
+vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy${separateBack?',bool reverse':''}){
  vec2 size=vec2(textureSize(paint,0));
  float footprint=max(length(dx*size),length(dy*size));
  float strength=clamp((footprint-1.0)*0.5,0.0,1.0);
@@ -733,7 +742,7 @@ vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy){
  float weight=center.a*4.0;
  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
   if(i==0&&j==0)continue;
-  vec4 sampleInk=texture(paint,uv+0.4*(float(i)*dx+float(j)*dy));
+  vec4 sampleInk=${separateBack?'surfacePaint(uv+0.4*(float(i)*dx+float(j)*dy),reverse)':'texture(paint,uv+0.4*(float(i)*dx+float(j)*dy))'};
   float amount=sampleInk.a*(i==0||j==0?2.0:1.0);
   sum+=sampleInk.rgb*amount;
   weight+=amount;
@@ -758,12 +767,15 @@ ${directional?`
  vec2 dx=dFdx(directionalUV),dy=dFdy(directionalUV);
  vec2 footX=dx*(0.25*clamp(length(dx*tileSize)-1.0,0.0,1.0));
  vec2 footY=dy*(0.25*clamp(length(dy*tileSize)-1.0,0.0,1.0));`:''}
-${filteredOwners.length?`vec2 paintUV=gl_FrontFacing?sourceUV:backSourceUV;
+${separateBack?'bool reverse=!gl_FrontFacing&&backObserved>0.5;':''}
+${filteredOwners.length?`vec2 paintUV=${separateBack?'reverse?backSourceUV:sourceUV':'gl_FrontFacing?sourceUV:backSourceUV'};
  vec2 paintDx=dFdx(paintUV),paintDy=dFdy(paintUV);`:''}
 ${upperArms?'if(faceMaskOwner>0.0 && semanticOwner!=faceMaskOwner)discard;':''}
- ${filteredOwners.length?`vec4 ink=texture(paint,paintUV);
- if(${filteredOwners.map(owner=>'semanticOwner=='+owner+'.0').join('||')})ink.rgb=filterMaterial(ink,paintUV,paintDx,paintDy);
- if(gl_FrontFacing)ink=applyGaze(sourceUV,ink);`:'vec4 ink=gl_FrontFacing?sampleEyePaint(sourceUV):texture(paint,backSourceUV);'}
+ ${filteredOwners.length?`vec4 ink=${separateBack?'surfacePaint(paintUV,reverse)':'texture(paint,paintUV)'};
+ if(${filteredOwners.map(owner=>'semanticOwner=='+owner+'.0').join('||')})ink.rgb=filterMaterial(ink,paintUV,paintDx,paintDy${separateBack?',reverse':''});
+ if(gl_FrontFacing)ink=applyGaze(sourceUV,ink);`:separateBack?
+ 'vec4 ink=gl_FrontFacing?sampleEyePaint(sourceUV):surfacePaint(reverse?backSourceUV:sourceUV,reverse);':
+ 'vec4 ink=gl_FrontFacing?sampleEyePaint(sourceUV):texture(paint,backSourceUV);'}
  ${revealedSurface||liningRange?`if(${[revealedSurface&&'drawingRevealedSurface',liningRange&&'drawingLining'].filter(Boolean).join('||')}){
   float opacity=ink.a*inferredCoverageWeight;
   ${revealedSurface?'if(drawingRevealedSurface)opacity*=raisedSide<0.0?raisedWeights.x:raisedWeights.y;':''}
@@ -774,8 +786,8 @@ ${upperArms?'if(faceMaskOwner>0.0 && semanticOwner!=faceMaskOwner)discard;':''}
   gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
   return;
  }`:''}
-${palmMaterials?`if(palmMaterial.z>0.0){
- vec2 uv=gl_FrontFacing?sourceUV:backSourceUV;
+${palmMaterials?`if(palmMaterial.z>0.0${separateBack?'&&!reverse':''}){
+ vec2 uv=${separateBack?'sourceUV':'gl_FrontFacing?sourceUV:backSourceUV'};
  vec4 poseInk=texture(paint,uv+palmMaterial.xy/vec2(textureSize(paint,0)));
  float a=mix(ink.a,poseInk.a,palmMaterial.z);
  if(a<=0.0)discard;
@@ -875,7 +887,7 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
   let program,buffer,indexBuffer,vao,texture,morphTexture,worldTexture,worldTextureData,mouthTextures,lidTextures,groupLocations,morphWidth,locations,ready=false,disposed=false,frames=0,rebuilds=0;
   const actionIndexBuffers=new Map(),occlusionBuffers=new Map();
   const directionalImages=[];
-  let directionalTexture;
+  let directionalTexture,backImage,backTexture,backSampler;
   let flowImage,flowTexture,flowSampler;
   let cutoutImage,cutoutTexture,cutoutSampler,cutoutGainUniform;
   let underpaintImage,underpaintTexture,underpaintBuffer,sleeveBuffer;
@@ -1011,15 +1023,20 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
     measured('morph-texture-layer-'+channel,phaseStart);yield;
    }
    phaseStart=performance.now();
-   const uploadFaceTexture=(bitmap,unit,size)=>{
+   const uploadFaceTexture=(bitmap,unit,size,filter=gl.LINEAR)=>{
     gl.activeTexture(gl.TEXTURE0+unit);
     const texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     if(bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,bitmap);
     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size?.[0]??1,size?.[1]??1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
     return texture;
    };
+   if(backImage){
+    // Small donor patches cannot share an atlas-wide mip pyramid.
+    backTexture=uploadFaceTexture(backImage,backTextureUnit,undefined,gl.NEAREST);
+    backSampler=gl.getUniformLocation(program,'backPaint');
+   }
    mouthTextures=mouthImages.map((image,i)=>uploadFaceTexture(image,2+i));
    lidTextures=lidImages.map((image,i)=>image?uploadFaceTexture(image,lidTextureBase+i):null);
    measured('mouth-texture-upload',phaseStart);yield;phaseStart=performance.now();
@@ -1069,13 +1086,32 @@ return loc;});
    measured('uniform-setup',phaseStart);
   }
   function disposeResources(){
-   if(disposed)return;disposed=true;ready=false;image.close();directionalImages.forEach(({image})=>image.close());flowImage?.close();underpaintImage?.close();[...mouthImages,...lidImages].forEach(image=>image?.close());
+   if(disposed)return;disposed=true;ready=false;image.close();backImage?.close();directionalImages.forEach(({image})=>image.close());flowImage?.close();underpaintImage?.close();[...mouthImages,...lidImages].forEach(image=>image?.close());
    if(flowTexture&&!gl.isContextLost())gl.deleteTexture(flowTexture);
    cutoutImage?.close();
    if(cutoutTexture&&!gl.isContextLost())gl.deleteTexture(cutoutTexture);
-   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
+   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,backTexture,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
   }
   try{
+   if(separateBack){
+    const fragmentTextures=2+mouthImages.filter(Boolean).length+lidImages.filter(Boolean).length+
+     Number(Boolean(directional))+Number(Boolean(flow))+Number(Boolean(cutoutMask))+Number(Boolean(underpaint))+Number(resolveBacking);
+    if(fragmentTextures>gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)||
+       backTextureUnit>=gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)){
+     throw Error('Independent back material exceeds available GPU texture units');
+    }
+    phaseStart=performance.now();
+    const response=await fetchResource(new URL(scene.backTextureURL,baseURL));
+    if(!response.ok)throw Error('Back material HTTP '+response.status);
+    const blob=await response.blob();measured('back-texture-fetch',phaseStart,'asynchronous');
+    phaseStart=performance.now();
+    backImage=await createImageBitmap(blob,{premultiplyAlpha:'none',colorSpaceConversion:'none'});
+    const [width,height]=scene.backTextureSize,maxSize=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    if(backImage.width!==width||backImage.height!==height||width>maxSize||height>maxSize){
+     throw Error('Back material dimensions differ from backTextureSize or exceed the GPU limit');
+    }
+    measured('back-texture-decode',phaseStart,'asynchronous');
+   }
    if(directional){
     phaseStart=performance.now();
     const response=await fetchResource(new URL(directional.textureURL,baseURL));
@@ -1173,6 +1209,10 @@ return loc;});
    if(viewMorphs.length){
     const degrees=((yaw*180/Math.PI)%360+360)%360;
     for(const {index,visibility} of viewMorphs)morphWeights[index]=viewVisibility(visibility,degrees);
+   }
+   if(backTexture){
+    gl.activeTexture(gl.TEXTURE0+backTextureUnit);gl.bindTexture(gl.TEXTURE_2D,backTexture);
+    gl.uniform1i(backSampler,backTextureUnit);
    }
    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D_ARRAY,morphTexture);gl.uniform1i(locations.morphDeltas,1);gl.uniform1i(locations.morphWidth,morphWidth);gl.uniform1fv(locations['morphWeights[0]'],morphWeights);
    for(let i=0;i<groups.length;i++){

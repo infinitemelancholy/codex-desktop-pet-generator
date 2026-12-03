@@ -150,13 +150,17 @@ def import_reference(directory, filename, *, role="character", character_id=None
 
 
 def prepare_request(directory, *, kind="missing-surfaces", character_id=None, outfit_id="default",
-                    motion_reference_id=None, image_reference_ids=(), heads_tall=None):
+                    motion_reference_id=None, image_reference_ids=(), heads_tall=None, surface_target=None):
     root, document = load_project(directory)
     character_id = primary_character(document, character_id)['id']
     if kind not in ("canonical", "missing-surfaces", "semantics", "motion"):
         raise ValueError("Unknown preparation stage")
     if motion_reference_id is not None and kind != "motion":
         raise ValueError("A motion reference ID applies only to motion preparation")
+    if surface_target is not None:
+        if kind != "missing-surfaces" or not isinstance(surface_target, str) or not surface_target.strip():
+            raise ValueError("--surface-target needs a named view or isolated part for missing-surfaces")
+        surface_target = surface_target.strip()
     if heads_tall is not None:
         if kind != "canonical":
             raise ValueError("--heads-tall applies only to canonical art preparation")
@@ -195,6 +199,8 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
         options["imageReferenceIds"] = image_reference_ids
     if heads_tall is not None:
         options["headsTall"] = heads_tall
+    if surface_target is not None:
+        options["surfaceTarget"] = surface_target
     request_key = [kind, character_id, outfit_id, document["style"], dependencies]
     if options:
         request_key.append(options)
@@ -204,7 +210,12 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
         return json.loads(read_text(root / existing["path"]))
     instructions = {
         "canonical": "Create one complete identity reference in the selected style. Keep the supplied face, hair, clothing and accessories. Do not reuse rejected art.",
-        "missing-surfaces": "Create matching side/back/occluded surfaces of this exact character and outfit. Keep front identity unchanged. Identify each view; do not copy front artwork onto the back.",
+        "missing-surfaces": ("Use this exact character and outfit. Match the source rest pose, head size, joint heights "
+                             "and floor line. For a requested external view, draw an orthographic view at the specified "
+                             "yaw, with a transparent margin on all sides. Preserve accessories at their actual attachment "
+                             "points through the turn. Show the features visible from that camera. For a requested inner "
+                             "surface, draw the named part in isolation, including its opening, reverse face, seams and "
+                             "transparent cutouts. Keep each source view or inner material on a separate image."),
         "semantics": ("Inspect the actual reference. Describe semantic part masks, joint hierarchy and accessory chains. "
                       "For joints on a clearly visible, separately segmented part, reuse a part-relative position "
                       "{part: partId, at: [fractionAcrossRow, fractionDownPart, normalizedDepth]}. "
@@ -214,6 +225,8 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
         "motion": "Reproduce the user-selected subject and action in the imported reference, keeping source frame timing and noting cuts, occlusions and uncertain poses. Return petgen-motion-reference-v1 observations or a petgen-rig-motion-clip-v1 fixed-rig clip. Bind the attached result through descriptor.motionOverrides or descriptor.rigMotionOverrides using the user-selected action. Review continuous playback, contact and collision against the reference before installation.",
     }
     instruction = instructions[kind]
+    if surface_target is not None:
+        instruction += " Requested subject and camera: " + surface_target
     if image_reference_ids:
         instruction += (" Use the selected images in order. The first sets the character and outfit design. "
                         "Use additional images only to clarify features and hidden surfaces.")

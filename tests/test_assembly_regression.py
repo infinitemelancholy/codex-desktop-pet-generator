@@ -60,6 +60,8 @@ class AssemblyRegressionTest(unittest.TestCase):
         cases = [
             {'textureURL': 'missing.png'},
             {'textureURL': 'travel.png', 'directionalCutout': {'textureURL': 'missing.png'}},
+            {'textureURL': 'travel.png', 'backTextureURL': 'missing.png',
+             'backTextureSha256': '0'*64, 'backTextureSize': [1, 1]},
         ]
         for scene in cases:
             with self.subTest(scene=scene):
@@ -70,6 +72,19 @@ class AssemblyRegressionTest(unittest.TestCase):
                     export_codex(self.build, destination, SKILL_ROOT / 'assets' / 'runtime', 'fixture-host')
                 self.assertFalse(destination.exists())
                 self.assertFalse(destination.with_suffix('.zip').exists())
+
+    def test_export_requires_the_independent_reverse_texture_hash(self):
+        scene = {'textureURL': 'travel.png', 'backTextureURL': 'travel.png',
+                 'backTextureSha256': '0'*64, 'backTextureSize': [1, 1]}
+        write_json(self.build / 'travel.json', scene)
+        self.freeze()
+        with self.assertRaisesRegex(ValueError, 'Scene dependency SHA-256 mismatch: travel.json: travel.png'):
+            export_codex(self.build, self.output / 'wrong-digest', SKILL_ROOT / 'assets/runtime', 'fixture-host')
+        scene.pop('backTextureSha256')
+        write_json(self.build / 'travel.json', scene)
+        self.freeze()
+        with self.assertRaisesRegex(ValueError, 'Independent back texture needs a URL, SHA-256 and size'):
+            export_codex(self.build, self.output / 'missing-digest', SKILL_ROOT / 'assets/runtime', 'fixture-host')
 
     def test_assembly_rejects_frozen_manifest_with_undeclared_asset(self):
         self.manifest['assets']['invalid'] = 'missing.png'
