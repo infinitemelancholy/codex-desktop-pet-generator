@@ -36,17 +36,87 @@ def save_closed_model(model_path, reference_path, owners, output):
     return dict(output=str(output), modelFingerprint=saved['fingerprint'], **report)
 
 
+def _physical_faces(model):
+    """Return binding vertex IDs in actual render face and corner order."""
+    points = model['binding_positions']
+    faces = model['binding_triangles']
+    if (points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all()
+            or faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in 'iu'
+            or faces.shape != (len(model['face_owners']), 3)
+            or faces.size and (faces.min() < 0 or faces.max() >= len(points))):
+        raise ValueError('Detached body needs valid binding vertices and one owner for each surface face')
+    if not {'positions', 'triangles', 'shared_grid_ids'} & model.keys():
+        return faces
+    if not {'positions', 'triangles', 'shared_grid_ids'} <= model.keys():
+        raise ValueError('Detached body needs render positions, triangles and shared vertex IDs together')
+    render, shared, positions = (model[key] for key in ('triangles', 'shared_grid_ids', 'positions'))
+    if (render.shape != faces.shape or render.dtype.kind not in 'iu'
+            or shared.shape != (len(positions),) or shared.dtype.kind not in 'iu'
+            or np.any((shared < 0) | (shared >= len(points)))
+            or np.any((render < 0) | (render >= len(shared)))):
+        raise ValueError('Detached body render corners cannot be mapped to valid binding vertices')
+    physical = shared[render]
+    if not np.array_equal(positions[render], points[physical]):
+        raise ValueError('Detached body render corners disagree with their shared rest positions')
+
+    def inventory(rows):
+        keys = np.sort(rows, axis=1)
+        return keys[np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))]
+
+    if not np.array_equal(inventory(physical), inventory(faces)):
+        raise ValueError('Detached body render and binding topology disagree on which faces exist')
+    return physical
+
+
+def _match_retained_faces(mesh, reference, mesh_faces, retained, cut_faces):
+    """Match unchanged surface triangles before using skin values from their corners."""
+    def oriented_keys(faces):
+        start = np.argmin(faces, axis=1)
+        corners = (start[:, None] + np.arange(3)) % 3
+        return map(tuple, np.take_along_axis(faces, corners, axis=1))
+
+    by_face = {key: row for row, key in enumerate(oriented_keys(mesh_faces))}
+    if len(by_face) != len(mesh_faces):
+        raise ValueError('Detached body has ambiguous duplicate render faces')
+    rest = reference['binding_positions']
+    target = mesh['binding_positions']
+    retained_ids = np.unique(retained)
+    required = np.unique(np.concatenate((retained, cut_faces)))
+    mapping = np.arange(len(rest))
+    if required[-1] < len(target) and np.array_equal(rest[retained_ids], target[retained_ids]):
+        matched = [by_face.get(key) for key in oriented_keys(retained)]
+        if None not in matched:
+            return mapping, np.asarray(matched)
+
+    # Reindexed archives can still identify the same physical corner if its
+    # 3D rest coordinate occurs exactly once in each relevant vertex space.
+    _, ids = np.unique(np.concatenate((rest[required], target)), axis=0, return_inverse=True)
+    source_ids, target_ids = ids[:len(required)], ids[len(required):]
+    if len(np.unique(source_ids)) != len(required) or np.any(np.bincount(target_ids, minlength=ids.max()+1)[source_ids] != 1):
+        raise ValueError('Detached body cannot uniquely match reference vertices at the same rest coordinates')
+    lookup = np.full(ids.max()+1, -1, dtype=np.intp)
+    lookup[target_ids] = np.arange(len(target))
+    mapping[required] = lookup[source_ids]
+    matched = [by_face.get(key) for key in oriented_keys(mapping[retained])]
+    if None in matched:
+        raise ValueError('Detached body retained faces differ from the reference or reverse its winding')
+    return mapping, np.asarray(matched)
+
+
 def close_detached_surface(mesh, reference, detached_owners):
     """Continue retained body material and skin across cuts using the original connectivity."""
-    reference_faces = reference['binding_triangles']
+    reference_faces = _physical_faces(reference)
+    mesh_faces = _physical_faces(mesh)
     cut = np.isin(reference['face_owners'], detached_owners)
     retained, faces = reference_faces[~cut], reference_faces[cut]
-    if not len(faces) or not np.array_equal(mesh['binding_triangles'][:len(retained)], retained):
-        raise ValueError('The retained body must match the face order in the uncut reference')
-    rest = reference['binding_positions']
+    if not len(faces) or not len(retained):
+        raise ValueError('The reference must have both retained body faces and detached owners')
+    mapping, matched = _match_retained_faces(mesh, reference, mesh_faces, retained, faces)
+    reference_ids = np.unique(reference_faces)
+    rest = mesh['binding_positions'].copy()
+    rest[mapping[reference_ids]] = reference['binding_positions'][reference_ids]
+    retained, faces = mapping[retained], mapping[faces]
     retained_ids = np.unique(retained)
-    if not np.array_equal(mesh['binding_positions'][retained_ids], rest[retained_ids]):
-        raise ValueError('The two models must share the retained rest surface')
     vertices = np.unique(faces)
     boundary = np.intersect1d(vertices, retained_ids)
     if not len(boundary):
@@ -62,19 +132,21 @@ def close_detached_surface(mesh, reference, detached_owners):
     attached = np.isin(components, components[anchors])
     faces = faces[attached[np.searchsorted(vertices, faces[:, 0])]]
     inner = np.flatnonzero(attached & ~np.isin(vertices, boundary))
-    if np.intersect1d(vertices[inner], mesh['binding_triangles'][len(retained):]).size:
+    outside = np.ones(len(mesh_faces), dtype=bool)
+    outside[matched] = False
+    if np.intersect1d(vertices[inner], mesh_faces[outside]).size:
         raise ValueError('Detached limb shells must have independent interior binding vertices')
     local_faces = np.searchsorted(vertices, faces)
 
     # Seed each shared boundary vertex from its retained corners. The removed
     # arm or leg no longer contributes any skin weight or semantic ownership.
-    retained_corners = retained.ravel()
+    retained_corners = mesh_faces[matched].ravel()
     on_edge = np.isin(retained_corners, boundary)
-    draw_indices = mesh['triangles'][:len(retained)].ravel()[on_edge]
+    draw_indices = mesh['triangles'][matched].ravel()[on_edge]
     boundary_ids = np.searchsorted(boundary, retained_corners[on_edge])
     num_joints = len(mesh['joint_names'])
-    owners = np.unique(mesh['face_owners'][:len(retained)])
-    corner_owners = np.repeat(mesh['face_owners'][:len(retained)], 3)[on_edge]
+    owners = np.unique(mesh['face_owners'][matched])
+    corner_owners = np.repeat(mesh['face_owners'][matched], 3)[on_edge]
     owner_votes = np.zeros((len(boundary), len(owners)))
     np.add.at(owner_votes, (boundary_ids, np.searchsorted(owners, corner_owners)), 1)
     skin = np.zeros((len(boundary), num_joints))
@@ -117,17 +189,18 @@ def close_detached_surface(mesh, reference, detached_owners):
     height, width = mesh['texture'].shape[:2]
     unknown = np.zeros(len(faces), dtype=bool)
     available = np.ones(len(faces), dtype=bool)
+    back_available = unknown if 'back_material_atlas' in mesh else available
     extra = dict(positions=positions[draw], triangles=np.arange(start, start + len(draw)).reshape(-1, 3),
                  source_uv=xy, uv=face_uv.reshape(-1, 2), vertex_owners=np.repeat(face_owners, 3),
                  face_owners=face_owners, known_faces=unknown, semantic_known_faces=unknown,
                  inferred_material_available=available, face_source_index=np.full(len(faces), -1),
                  binding_triangles=faces, shared_grid_ids=faces.ravel(), featureUV=(xy + .5) / [width, height],
                  feature_front_faces=unknown, skin_joints=joints[draw], skin_weights=weights[draw],
-                 back_face_uv=face_uv, back_known_faces=unknown, inferred_back_material_available=available)
-    result = dict(mesh)
+                 back_face_uv=face_uv, back_known_faces=unknown, inferred_back_material_available=back_available)
+    result = dict(mesh, binding_triangles=mesh_faces.astype(mesh['binding_triangles'].dtype, copy=False))
     for name, data in extra.items():
         if name in mesh:
-            result[name] = np.concatenate((mesh[name], data.astype(mesh[name].dtype)))
+            result[name] = np.concatenate((result[name], data.astype(mesh[name].dtype)))
     result['binding_positions'] = mesh['binding_positions'].copy()
     result['binding_positions'][vertices[inner]] = positions[inner]
     result['binding_vertex_owners'] = mesh['binding_vertex_owners'].copy()
