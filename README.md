@@ -69,6 +69,7 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 
 - **图像分层**　`python skills/codex-anime-pet/scripts/setup_models.py --sam2` 安装 SAM 2。用角色图和语义描述生成部件蒙版，查看结果后可以按区域修正。[分层指南](skills/codex-anime-pet/references/segmentation.md)
 - **视频姿态**　`python skills/codex-anime-pet/scripts/setup_models.py --dwpose` 安装 DWPose。模型权重和依赖缓存在本机。视频链接导入使用 FFmpeg 和 yt-dlp，哔哩哔哩链接还需 Playwright 及本机 Chrome 或 Edge。[项目及素材指南](skills/codex-anime-pet/references/project-contract.md)
+- **手臂前后伸展**　默认从原片的二维关节解算动作。需要比较镜头方向上的伸手或收臂时，运行 `python skills/codex-anime-pet/scripts/setup_models.py --pose-depth`，再给 `analyze-motion` 加上 `--pose-depth required`。对照原片检查手掌经过脸、领口和躯干时的前后关系。动作报告记录采用估测深度的实际帧数。
 - **源码与测试**　[命令行和构建工具](skills/codex-anime-pet/scripts/) · [浏览器与桌面播放器](skills/codex-anime-pet/assets/runtime/) · [测试](tests/) · [Windows 自动检查](.github/workflows/verify.yml)
 
 ## 许可与署名

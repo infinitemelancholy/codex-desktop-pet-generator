@@ -1,6 +1,6 @@
 """Check or explicitly install pinned local models outside the source tree.
 
-Examples: python setup_models.py --check; python setup_models.py --sam2 --dwpose
+Examples: python setup_models.py --check; python setup_models.py --sam2 --dwpose --pose-depth
 Existing Python/CUDA packages are reused. Pip writes only to the external deps.
 """
 from __future__ import annotations
@@ -72,13 +72,22 @@ def dependency_state(requirements):
     return result
 
 
-def check(root, sam=True, dw=True):
+def check(root, sam=True, dw=True, pose_depth=False):
     requirements = {**(SAM_DEPS if sam else {}), **(DW_DEPS if dw else {}), **CORE_DEPS}
     dependencies = dependency_state(requirements)
     files = {}
     expected = ({"models/sam2.1_hiera_tiny.pt": SAM_SHA} if sam else {})
     if dw:
         expected.update({"models/dwpose/" + name: value[1] for name, value in DW_FILES.items()})
+    if pose_depth:
+        from petgen.source_depth import MODEL_FILENAME, MODEL_SHA256, import_estimator
+        expected["models/pose-depth/" + MODEL_FILENAME] = MODEL_SHA256
+        try:
+            mp = import_estimator(root)
+        except (ImportError, OSError) as error:
+            dependencies["mediapipe"] = {"available": False, "error": str(error)}
+        else:
+            dependencies["mediapipe"] = {"available": True, "version": mp.__version__}
     for relative, digest in expected.items():
         path = root / relative
         files[relative] = {"exists": path.is_file(), "sha256": sha256(path) if path.is_file() else None}
@@ -101,7 +110,7 @@ def check(root, sam=True, dw=True):
     return {"passed": all(x["available"] for x in dependencies.values()) and all(x["valid"] for x in files.values()) and source["valid"], "dependencies": dependencies, "files": files, "sam2_source": source, "external_tools": tools}
 
 
-def setup(root, sam, dw):
+def setup(root, sam, dw, pose_depth=False):
     requirements = {**CORE_DEPS, **{name: value for name, value in SAM_DEPS.items() if name not in CORE_DEPS and sam}, **{name: value for name, value in DW_DEPS.items() if name not in CORE_DEPS and dw}}
     for name in requirements:
         record = dependency_state({name: requirements[name]})[name]
@@ -130,7 +139,44 @@ def setup(root, sam, dw):
     for name, url in notices.items():
         download(root / "licenses" / name, url)
     record = {"sam2Commit": SAM_COMMIT if sam else None, "sam2Checkpoint": {"url": SAM_URL, "sha256": SAM_SHA} if sam else None, "dwposeCommit": DW_COMMIT if dw else None, "notices": notices, "cudaExtensionBuilt": False}
-    (root / "setup-provenance.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if sam or dw or not pose_depth:
+        (root / "setup-provenance.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if pose_depth:
+        setup_pose_depth(root)
+
+
+def setup_pose_depth(root):
+    from petgen.source_depth import (
+        MEDIAPIPE_VERSION, MODEL_FILENAME, MODEL_REVISION, MODEL_SHA256, MODEL_URL, import_estimator,
+    )
+
+    cache = root / "models" / "pose-depth"
+    dependencies = cache / "deps"
+    try:
+        import_estimator(root)
+    except (ImportError, OSError):
+        optional = {"absl": "absl-py~=2.3", "flatbuffers": "flatbuffers~=25.9", "matplotlib": "matplotlib>=3.8,<4"}
+        missing = [optional[name] for name, info in dependency_state(optional).items() if not info["available"]]
+        install = [sys.executable, "-m", "pip", "install", "--target", str(dependencies), "--only-binary=:all:"]
+        if missing:
+            numeric = [CORE_DEPS["numpy"]] if optional["matplotlib"] in missing else []
+            subprocess.run([*install, *missing, *numeric], check=True, stdout=sys.stderr)
+        try:
+            subprocess.run([*install, "--no-deps", "--upgrade", f"mediapipe=={MEDIAPIPE_VERSION}"],
+                           check=True, stdout=sys.stderr)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"MediaPipe {MEDIAPIPE_VERSION} wheel could not be installed on "
+                               f"{sys.platform} / Python {sys.version_info.major}.{sys.version_info.minor}.") from error
+        importlib.invalidate_caches()
+        import_estimator(root)
+    download(cache / MODEL_FILENAME, MODEL_URL, MODEL_SHA256)
+    license_url = "https://raw.githubusercontent.com/google-ai-edge/mediapipe/master/LICENSE"
+    download(root / "licenses" / "MediaPipe-LICENSE.txt", license_url)
+    (cache / "provenance.json").write_text(json.dumps({
+        "estimatorVersion": MEDIAPIPE_VERSION,
+        "model": {"url": MODEL_URL, "revision": MODEL_REVISION, "sha256": MODEL_SHA256},
+        "license": {"id": "Apache-2.0", "notice": license_url},
+    }, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -139,23 +185,24 @@ def main():
     parser.add_argument("--core", action="store_true", help="Install local image/geometry dependencies without downloading models")
     parser.add_argument("--sam2", action="store_true", help="Set up SAM 2.1 Tiny")
     parser.add_argument("--dwpose", action="store_true", help="Set up OpenCV DWPose; no ONNX Runtime required")
+    parser.add_argument("--pose-depth", action="store_true", help="Set up optional MediaPipe Full body depth")
     args = parser.parse_args()
-    if not (args.check or args.core or args.sam2 or args.dwpose):
-        parser.error("Choose --check, --core, --sam2 and/or --dwpose")
+    if not (args.check or args.core or args.sam2 or args.dwpose or args.pose_depth):
+        parser.error("Choose --check, --core, --sam2, --dwpose and/or --pose-depth")
     root = Path(os.environ["LOCALAPPDATA"]) / "CodexPetGenerator"
     sys.path.insert(0, str(root / "deps"))
     if (root / "deps").is_dir():
         site.addsitedir(str(root / "deps"))
     os.environ["SAM2_BUILD_CUDA"] = "0"
     sam, dw = args.sam2, args.dwpose
-    if not (sam or dw or args.core):
+    if not (sam or dw or args.core or args.pose_depth):
         sam = dw = True
     if not args.check:
         if sam and shutil.which("git") is None:
             parser.error("Git is required for optional --sam2 setup")
         (root / "deps").mkdir(parents=True, exist_ok=True)
-        setup(root, sam, dw)
-    report = check(root, sam, dw)
+        setup(root, sam, dw, pose_depth=args.pose_depth)
+    report = check(root, sam, dw, pose_depth=args.pose_depth)
     print(json.dumps(report, indent=2))
     return 0 if report["passed"] else 1
 

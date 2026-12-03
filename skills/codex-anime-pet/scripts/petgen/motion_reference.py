@@ -6,7 +6,7 @@ files live in LOCALAPPDATA/CodexPetGenerator/models/dwpose, never the pet bundle
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, ExitStack
 from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
@@ -451,7 +451,7 @@ def retarget_fixed_lengths(observed, rest_joints, bones, root_name, score_thresh
 
 
 def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
-                      first_frame=None, last_frame=None, subject_region=None):
+                      first_frame=None, last_frame=None, subject_region=None, pose_depth="off"):
     """Run the real default adapter on native frames and retain the source map.
 
     A camera fit describes consecutive frames only and is never applied across
@@ -463,8 +463,19 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
         if not (0 <= x0 < x1 and 0 <= y0 < y1):
             raise ValueError("Subject region must have increasing nonnegative pixel bounds")
     estimator = adapter
+    from .arm_identity import ArmIdentity
+    arm_identity = ArmIdentity()
     rows, previous, previous_boxes = [], None, []
-    with closing(_iter_media(path, frame_durations_ms, first_frame, last_frame)) as frames:
+    if pose_depth not in ("auto", "required", "off"):
+        raise ValueError("pose_depth must be auto, required, or off")
+    with ExitStack() as resources:
+        depth = None
+        if pose_depth != "off":
+            from .source_depth import PoseDepth
+            depth = PoseDepth.from_cache(required=pose_depth == "required")
+            if depth is not None:
+                resources.callback(depth.close)
+        frames = resources.enter_context(closing(_iter_media(path, frame_durations_ms, first_frame, last_frame)))
         for frame in frames:
             if estimator is None:
                 estimator = DWPoseOpenCV()
@@ -483,6 +494,10 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
                         joint["x"] += x0
                         joint["y"] += y0
             row = dict(**frame.metadata(), **observation)
+            arm_identity.observe(frame.rgb, row)
+            if depth is not None:
+                row["poseDepth"] = depth.attach(frame.rgb, round(frame.pts_ms), row["observations"],
+                                                shot_id=frame.shot_id)
             if previous is not None and previous.shot_id == frame.shot_id:
                 row["camera"] = estimate_camera_motion(previous.rgb,frame.rgb,previous_boxes)
             else:
@@ -494,17 +509,25 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     associated = associate_tracks(rows)
     for row, tracks in zip(rows, associated):
         row["observations"] = tracks["observations"]
+    arm_sides = arm_identity.finish(rows)
     start = rows[0]["ptsMs"]
     duration = rows[-1]["ptsMs"] + rows[-1]["durationMs"] - start
+    depth_summary = dict(mode=pose_depth, available=depth is not None,
+                         matchedFrames=sum(any("worldDepthEvidence" in actor for actor in row["observations"])
+                                           for row in rows))
+    if depth is not None:
+        depth_summary["estimator"] = depth.provenance
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
                 retargetDefaults={"wristClearance": "from-character"},
+                poseDepth=depth_summary, armSideReview=arm_sides,
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
                 sourceStartPtsMs=start,modelHashes=MODEL_HASHES,
                 **({"subjectRegion": list(subject_region)} if subject_region is not None else {}),
                 animeQualityPassed=False,contactPassed=False,fullActionPassed=False)
 
 
-def analyze_project_motion(directory, reference_id, output, *, first_frame=None, last_frame=None, subject_region=None):
+def analyze_project_motion(directory, reference_id, output, *, first_frame=None, last_frame=None, subject_region=None,
+                           pose_depth="off"):
     """Analyze a hash-verified original registered motion into a numeric artifact."""
     from .project import load_project, write_json
 
@@ -520,7 +543,7 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
             destination == resolve(root / item["path"]) for item in project["references"]):
         raise ValueError("Motion analysis output must not replace the project manifest or a registered input")
     observation = analyze_reference(source, first_frame=first_frame, last_frame=last_frame,
-                                    subject_region=subject_region)
+                                    subject_region=subject_region, pose_depth=pose_depth)
     rows = observation["frames"]
     first, last = rows[0]["index"], rows[-1]["index"]
     observation.update(source=reference["origin"] + "-reference", sourceReferenceId=reference_id,
@@ -529,7 +552,8 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
     return dict(output=str(destination), referenceId=reference_id, sourceSha256=reference["sha256"],
                 firstFrame=first, lastFrame=last, frameCount=observation["frameCount"],
                 sourceStartPtsMs=observation["sourceStartPtsMs"], sourceDurationMs=observation["sourceDurationMs"],
-                detectedFrames=sum(row["detectionState"] == "detected" for row in rows),
+                detectedFrames=sum(row["detectionState"] == "detected" for row in rows), poseDepth=observation["poseDepth"],
+                armSideReviewFrames=observation["armSideReview"]["candidateFrames"],
                 actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}))
 
 
@@ -861,7 +885,7 @@ def _fit_forward_limb_chains(frames, observations, samples, rig, joint_map, chai
 
 def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observation_indices=None,
                             score_threshold=.45,sample_mode='hold',aim_children=None,forward_limb_chains=None,
-                            aim_spans=None):
+                            aim_spans=None, use_world_depth=True, selected_out=None):
     """Bind selected real reference observations into standard runtime frames.
 
     frames are analyzer rows with PTS/duration/observations. Selection is either
@@ -911,8 +935,7 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         previous=solved['local_rotations']
         previous_track = track
         samples.append(solved)
-        if forward_limb_chains:
-            selected.append(observation)
+        selected.append(observation)
         evidence.append(dict(sourceFrameId=frame['sourceFrameId'],sourcePtsMs=frame['ptsMs'],
                              detectionState=frame['detectionState'],inferenceKind=observation['inferenceKind'],
                              identityAmbiguous=identity_ambiguous))
@@ -945,6 +968,12 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         for first, end in zip([0, *hard_breaks], [*hard_breaks, len(samples)]):
             _fit_forward_limb_chains(frames[first:end], selected[first:end], samples[first:end],
                                      rig, joint_map, forward_limb_chains, score_threshold)
+    depth_report = None
+    if selected_out is not None:
+        selected_out.extend(selected)
+    if use_world_depth and any(actor.get('worldDepthEvidence') for actor in selected):
+        from .limb_depth import refine_arm_depth
+        depth_report = refine_arm_depth(frames, selected, samples, rig, joint_map, score_threshold)
     for index, (frame, solved, sample_evidence) in enumerate(zip(frames, samples, evidence)):
         matrices=np.broadcast_to(np.eye(4),(len(rig['joint_names']),4,4)).copy()
         matrices[:,:3,:3]=solved['joint_rotations'];matrices[:,:3,3]=solved['joint_positions']
@@ -963,6 +992,7 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         last['interpolationBreakBefore'] = True
     return dict(durationMs=duration,loop=False,frames=output,source='observed-reference',sampleMode=sample_mode,
                 sourceStartPtsMs=start,observationEvidence=evidence,scoreThreshold=score_threshold,
+                **({'worldArmDepth': depth_report} if depth_report is not None else {}),
                 sourceDefaultBehaviorSubstitution=False,fullActionPassed=False,contactPassed=False)
 
 
@@ -990,7 +1020,7 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
         raise ValueError('sourceSegments needs an ordered list covering the selected reference')
     cursor = 0
     start_pts = frames[0]['ptsMs']
-    output, evidence = [], []
+    output, evidence, depth_reports = [], [], []
     clip = None
     for segment in segments:
         first, last = segment['firstFrame'], segment['lastFrame']
@@ -1005,6 +1035,8 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
                     or 'actorTrackId' in segment or 'observationIndices' in segment):
                 raise ValueError('hold-last requires a preceding pose and a reviewed span without subject observations')
             previous, previous_evidence = output[-1], evidence[-1]
+            if options.get('selected_out') is not None:
+                options['selected_out'].extend([None] * len(rows))
             for row in rows:
                 output.append({**previous, 'clockMs': row['ptsMs'], 'sourcePtsMs': row['ptsMs'],
                                'timeMs': row['ptsMs'] - start_pts, 'sourceFrameId': row['sourceFrameId'],
@@ -1016,6 +1048,8 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
         elif mode == 'observed':
             actor, indices = _select_segment_actor(segment, rows)
             clip = compile_observed_motion(rows, rig, mapping, actor_track_id=actor, observation_indices=indices, **options)
+            if 'worldArmDepth' in clip:
+                depth_reports.append(clip['worldArmDepth'])
             observed = clip['frames'][:-1]
             for pose in observed:
                 pose['timeMs'] = pose['sourcePtsMs'] - start_pts
@@ -1032,6 +1066,10 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
     end_pts = frames[-1]['ptsMs'] + frames[-1]['durationMs']
     duration = end_pts - start_pts
     output.append({**output[-1], 'timeMs': duration, 'clockMs': end_pts, 'interpolationBreakBefore': True})
+    if depth_reports:
+        totals = {key: sum(row[key] for row in depth_reports)
+                  for key in ('observedArmSegments', 'appliedArmSegments', 'poseFrames', 'suspectedSideSwapFrames')}
+        clip['worldArmDepth'] = dict(estimatedWorldArmDepth=totals['appliedArmSegments'] > 0, **totals)
     return {**clip, 'frames': output, 'observationEvidence': evidence, 'sourceStartPtsMs': start_pts,
             'durationMs': duration, 'sourceSegments': segments}
 
@@ -1171,14 +1209,6 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                         for chain in chains) or len({name for chain in chains for name in chain}) != sum(map(len, chains))):
                 raise ValueError('forwardLimbChains needs disjoint, equally long rig chains mapped to observed landmarks')
             options['forward_limb_chains'] = chains
-        clip = (_compile_source_segments(frames, request['sourceSegments'], rig, mapping, **options)
-                if segmented else compile_observed_motion(frames, rig, mapping, actor_track_id=actor,
-                                                          observation_indices=indices, **options))
-        if 'rootTranslations' in request:
-            _apply_reference_translation(clip, request['rootTranslations'])
-        if 'faceRelativeHands' in request:
-            from .hand_targets import apply_hand_targets
-            apply_hand_targets(clip,rig,request['faceRelativeHands'])
         from .hand_targets import apply_pose_corrections
         wrist_report = None
         authored_pose = any(field in request for field in ('faceRelativeHands', 'sourcePoseCorrections'))
@@ -1192,6 +1222,7 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             binding, wrist_report = derive_wrist_binding(model, rig, mapping, descriptor)
         elif binding is not False and not isinstance(binding, dict):
             raise ValueError('wristClearance requires a binding, "from-character", or false')
+        wrist_spec = None
         if isinstance(binding, dict):
             from .wrist_clearance import compile_source_pose_corrections
             if model is None:
@@ -1200,12 +1231,46 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                         [dict(firstFrame=frames[0].get('index', 0),
                               lastFrame=frames[-1].get('index', len(frames)-1), **(
                             {'actorTrackId': actor} if actor is not None else {'observationIndices': indices}))])
-            corrections, audit = compile_source_pose_corrections(model, clip, frames, dict(binding, sourceSegments=segments))
-            apply_pose_corrections(clip, rig, corrections)
-            if wrist_report is not None:
-                wrist_report.update(testedArms=audit['testedArms'], changedSourceFrames=len(corrections))
-        if 'sourcePoseCorrections' in request:
-            apply_pose_corrections(clip, rig, request['sourcePoseCorrections'])
+            wrist_spec = dict(binding, sourceSegments=segments)
+
+        def solve(use_world_depth, selected_out=None):
+            settings = dict(options, use_world_depth=use_world_depth, selected_out=selected_out)
+            solved = (_compile_source_segments(frames, request['sourceSegments'], rig, mapping, **settings)
+                      if segmented else compile_observed_motion(frames, rig, mapping, actor_track_id=actor,
+                                                                observation_indices=indices, **settings))
+            if 'rootTranslations' in request:
+                _apply_reference_translation(solved, request['rootTranslations'])
+            if 'faceRelativeHands' in request:
+                from .hand_targets import apply_hand_targets
+                apply_hand_targets(solved, rig, request['faceRelativeHands'])
+            wrist_counts = {}
+            if wrist_spec is not None:
+                corrections, audit = compile_source_pose_corrections(model, solved, frames, wrist_spec)
+                apply_pose_corrections(solved, rig, corrections)
+                wrist_counts = dict(testedArms=audit['testedArms'], changedSourceFrames=len(corrections))
+            if 'sourcePoseCorrections' in request:
+                apply_pose_corrections(solved, rig, request['sourcePoseCorrections'])
+            return solved, wrist_counts
+
+        actors_used = []
+        clip, wrist_counts = solve(not authored_pose, actors_used)
+        if clip.get('worldArmDepth', {}).get('estimatedWorldArmDepth'):
+            from .motion_continuity import guard_motion_continuity
+            attempted = clip['worldArmDepth']
+            baseline, baseline_counts = solve(False)
+            clip, continuity = guard_motion_continuity(baseline, clip, frames, actors_used, rig, model,
+                                                       mapping, descriptor)
+            if not continuity.get('changedSourceFrames'):
+                wrist_counts = baseline_counts
+            accepted = [len(row.get('worldEstimatedDepthJoints', ())) for row in clip['observationEvidence']]
+            clip['worldArmDepth'] = dict(
+                observedArmSegments=attempted['observedArmSegments'],
+                suspectedSideSwapFrames=attempted['suspectedSideSwapFrames'],
+                attempted=dict(poseFrames=attempted['poseFrames'], appliedArmSegments=attempted['appliedArmSegments']),
+                poseFrames=sum(count > 0 for count in accepted), appliedArmSegments=sum(accepted),
+                estimatedWorldArmDepth=any(accepted), continuity=continuity)
+        if wrist_report is not None:
+            wrist_report.update(wrist_counts)
         adjusted_frames = {frame['sourceFrameId']: np.asarray(frame['localPositionDeltas'], dtype=float)
                            for frame in clip['frames'] if 'localPositionDeltas' in frame}
         if 'sourcePoseStretchChildren' in request:
@@ -1252,6 +1317,10 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             supportPassed=False,collisionPassed=False,fullActionPassed=False)
         if wrist_report is not None:
             reports[action]['wristAutoBinding'] = wrist_report
+        if 'worldArmDepth' in clip:
+            reports[action]['worldArmDepth'] = clip['worldArmDepth']
+            if clip['worldArmDepth']['estimatedWorldArmDepth']:
+                reports[action]['depthState'] = 'estimated-world-arm-elevation'
         wrist_reach = audit_observed_wrist_reach(clip, rig, mapping, model)
         if wrist_reach is not None:
             reports[action]['wristReachPreflight'] = wrist_reach

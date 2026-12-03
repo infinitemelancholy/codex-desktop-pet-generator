@@ -61,6 +61,8 @@ def parser():
                                  help='Eligible image reference ID. Repeat in order with the primary design first.')
             command.add_argument('--heads-tall', type=float, help='Target standing proportion for canonical art in head lengths')
         elif name == 'analyze-motion':
+            command.add_argument('--pose-depth', choices=('off', 'auto', 'required'), default='off',
+                                 help='Use the optional cached body-depth estimator with matched 2D observations')
             command.add_argument('--reference', required=True, help='Imported motion reference ID')
             command.add_argument('--output', required=True, type=Path, help='Output numeric observations JSON')
             command.add_argument('--first-frame', type=int, help='First source frame index, inclusive and zero-based')
@@ -166,7 +168,7 @@ def dispatch(args):
         from .motion_reference import analyze_project_motion
         return analyze_project_motion(args.project, args.reference, args.output,
                                       first_frame=args.first_frame, last_frame=args.last_frame,
-                                      subject_region=args.subject_region)
+                                      subject_region=args.subject_region, pose_depth=args.pose_depth)
     if args.command == 'attach':
         return project.attach_artifact(args.project, args.request, args.artifact,
                     review=args.review, receipt=args.tool_receipt)

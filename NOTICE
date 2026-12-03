@@ -21,6 +21,9 @@ Segmentation:
   distribution's license files in the external dependencies directory.
 
 Motion reference analysis:
+- Optional MediaPipe Pose Landmarker runtime and Full pose model: Apache-2.0.
+  https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE
+  https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Full/tree/e356612f3ba14ec42a14f14d0d7d0a14d450de59
 - DWPose numeric kernels revision d1d465662312911017d76ad05380dc0cb69a1e3d:
   Apache-2.0. Its ONNX models are fetched from the yzd-v/DWPose model repository.
   https://github.com/IDEA-Research/DWPose/blob/d1d465662312911017d76ad05380dc0cb69a1e3d/LICENSE

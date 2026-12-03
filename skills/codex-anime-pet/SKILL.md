@@ -76,6 +76,15 @@ and select the requested source frame range when a video contains other shots.
 Use `--subject-region LEFT TOP RIGHT BOTTOM` when a reviewed region isolates
 the requested person in that range. Review the original frame coordinates
 and inferred detections before choosing the subject.
+For foreshortened arms, install the optional estimator with
+`python scripts/setup_models.py --pose-depth` and analyze the same source
+with `--pose-depth required` for comparison with the default 2D solve.
+The estimate uses hip-centred coordinates in metres. Check the final wrist
+and visible palm against the video, particularly at camera cuts, hand
+crossings and face contact. The compiler evaluates continuity at 48 yaw
+angles on eligible registered rigs. The action's `worldArmDepth` records
+accepted joint samples and frames alongside the attempted counts. Review
+`armSideReview` for probable left/right label swaps in the source.
 For a complete performance, inspect every shot and retain the original exposure
 times, including the final one. For filmed motion use `sampleMode:
 "source-continuous"` on the override. This preserves source poses while
