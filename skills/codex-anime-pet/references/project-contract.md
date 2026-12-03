@@ -71,6 +71,16 @@ Generated images retain their character-source ancestry. Directly uploaded artwo
 can also supply inferred lining. Set `materialKind` to `observed` only when an
 uploaded or linked reference actually shows the reverse of the part.
 
+If two fabrics share one skinned owner, add `targetFrontLayer` to the back
+material entry. Register the canonical front image's `referenceId` and
+`sourceSha256`, the layer mask's `maskPath` and `maskSha256`, and its positive
+integer `label`. The mask is an integer NPY image on the original front
+pixel grid. Use zero for unknown pixels and supply its path relative to the
+views specification. The compiler checks the selected label against visible
+owner pixels, tests the projected footprint and depth of each candidate
+triangle, then tests that triangle against the reverse image. This allows
+an apron and the skirt behind it to keep separate lining within one rig owner.
+
 The build freezes the source and mask in its recipe. The `backMaterials` report
 lists the affected faces by owner. Reverse paint has its own RGBA atlas and
 per-corner coordinates. Inspect the garment opening in motion, the original

@@ -600,6 +600,13 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                     copyfile(spec_root / view['silhouetteTolerancePath'], tolerance_target)
                     view['silhouetteTolerancePath'] = 'views/'+tolerance_target.name
                 view.update(sourcePath='views/'+source_target.name, ownersPath='views/'+owner_target.name)
+            for material in frozen_views.get('backMaterials', []):
+                if layer := material.get('targetFrontLayer'):
+                    layer_target = view_recipe / (layer['maskSha256'] + '-front-layer.npy')
+                    copyfile(spec_root / layer['maskPath'], layer_target)
+                    if sha256(layer_target) != layer['maskSha256']:
+                        raise ValueError('Back material targetFrontLayer mask changed while freezing')
+                    layer['maskPath'] = 'views/' + layer_target.name
             write_json(target / "recipe" / "views.json", frozen_views)
             write_json(target / "multiview-report.json", view_report)
         bindings = raw_descriptor.get("channelBindings", {})

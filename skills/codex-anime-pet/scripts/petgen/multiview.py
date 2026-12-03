@@ -302,7 +302,7 @@ def build_registered_views(root, project, specification, front_source):
     if 'backMaterials' in document:
         from .back_material import bind_back_materials, load_back_materials
         materials = load_back_materials(root, records, document['backMaterials'], specification.parent,
-                                        front_source, {view['sourceId'] for view in views})
+                                        front_source, {view['sourceId'] for view in views}, front_view=front)
         atlas, uv, back_fields, back_report = bind_back_materials(hull, atlas, uv, materials)
     owners = hull['face_owners'].copy()
     confirmed = owners > 0

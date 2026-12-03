@@ -8,7 +8,7 @@ from .surfaces import _frontmost_triangle_depth, _owned_chart_footprints
 from .windows_paths import native, resolve
 
 
-def load_back_materials(root, records, entries, spec_root, front_source, exterior_ids):
+def load_back_materials(root, records, entries, spec_root, front_source, exterior_ids, *, front_view=None):
     """Validate imported sources and freeze the orthographic projection contract."""
     if not isinstance(entries, list):
         raise ValueError('backMaterials must list isolated reverse-surface registrations')
@@ -84,13 +84,59 @@ def load_back_materials(root, records, entries, spec_root, front_source, exterio
                 or set(np.unique(labels)) - {0, *owners}
                 or any(not np.any(labels == owner) for owner in owners)):
             raise ValueError('Back material ownership mask must match the source image and declared targets')
-        loaded.append(dict(paint=paint, labels=labels, owners=owners, bounds=bounds,
-                           basis=basis, center=center, principal=principal, scale=scale,
-                           provenance=dict(referenceId=reference_id, sourceSha256=source['sha256'],
-                                           ownersSha256=entry['ownersSha256'], origin=origin,
-                                           materialKind=material_kind, ownerIds=owners,
-                                           camera=camera, bounds=entry['bounds'])))
+        material = dict(paint=paint, labels=labels, owners=owners, bounds=bounds,
+                        basis=basis, center=center, principal=principal, scale=scale,
+                        provenance=dict(referenceId=reference_id, sourceSha256=source['sha256'],
+                                        ownersSha256=entry['ownersSha256'], origin=origin,
+                                        materialKind=material_kind, ownerIds=owners,
+                                        camera=camera, bounds=entry['bounds']))
+        if 'targetFrontLayer' in entry:
+            layer = entry['targetFrontLayer']
+            if (not isinstance(layer, dict) or front_view is None
+                    or layer.get('referenceId') != front_source['id']
+                    or layer.get('sourceSha256') != front_source['sha256']
+                    or not isinstance(layer.get('maskPath'), str) or not layer['maskPath']
+                    or type(layer.get('label')) is not int or layer['label'] <= 0):
+                raise ValueError('Back material targetFrontLayer needs a positive label and the canonical front identity')
+            layer_path = resolve(spec_root / layer['maskPath'], strict=True)
+            if sha256(layer_path) != layer.get('maskSha256'):
+                raise ValueError('Back material targetFrontLayer mask no longer matches its registered hash')
+            layers = np.load(native(layer_path), allow_pickle=False)
+            front_rgba = front_view['rgba']
+            if layers.shape != front_rgba.shape[:2] or layers.dtype.kind not in 'iu' or (layers < 0).any():
+                raise ValueError('Back material targetFrontLayer needs a matching nonnegative integer mask')
+            target = layers == layer['label']
+            if (not target.any() or not np.isin(front_view['owner_mask'][target], owners).all()
+                    or not (front_rgba[target, 3] > 0).all()):
+                raise ValueError('Back material targetFrontLayer must lie within its visible front owner parts')
+            material.update(front_layer=target, front_camera=front_view['camera'],
+                            front_owners=front_view['owner_mask'])
+            material['provenance']['targetFrontLayer'] = {
+                key: layer[key] for key in ('referenceId', 'sourceSha256', 'maskSha256', 'label')
+            }
+        loaded.append(material)
     return loaded
+
+
+def _visible_front_layer(corners, normals, candidates, mask, camera):
+    """Witness layer ownership on the same geometric face in the original front view."""
+    basis = np.asarray([camera[key] for key in ('right', 'down', 'toward')])
+    projected = (corners - camera['center']) @ basis.T
+    projected[..., :2] = projected[..., :2] * camera['pixelsPerUnit'] + camera['principalPoint']
+    pixels = projected[candidates, :, :2]
+    low, high = pixels.min(axis=1), pixels.max(axis=1)
+    height, width = mask.shape
+    in_frame = ((low >= 0) & (high <= [width - 1, height - 1])).all(axis=1)
+    facing = normals[candidates] @ basis[2] > 1e-6
+    candidates = candidates[in_frame & facing]
+    footprints = _owned_chart_footprints(projected[candidates, :, :2], mask)
+    candidates = candidates[footprints]
+    probes = np.array([[1/3, 1/3, 1/3], [.8, .1, .1], [.1, .8, .1], [.1, .1, .8],
+                       [.49, .49, .02], [.49, .02, .49], [.02, .49, .49]])
+    samples = probes @ projected[candidates]
+    depth = _frontmost_triangle_depth(projected, samples[..., :2].reshape(-1, 2))
+    visible = (samples[..., 2] >= depth.reshape(samples.shape[:2]) - 1e-6).all(axis=1)
+    return candidates[visible]
 
 
 def bind_back_materials(hull, atlas, front_uv, materials):
@@ -113,6 +159,8 @@ def bind_back_materials(hull, atlas, front_uv, materials):
         facing = -normals @ basis[2]
         bounded = ((corners >= lo) & (corners <= hi)).all(axis=(1, 2))
         report.append(dict(material['provenance'], facesByOwner={}, visibility='isolated-reverse-part'))
+        if 'front_layer' in material:
+            report[-1]['frontLayerWitnessFaces'] = 0
         for owner in material['owners']:
             scoped = np.flatnonzero(bounded & (owners == owner))
             if not len(scoped):
@@ -127,6 +175,12 @@ def bind_back_materials(hull, atlas, front_uv, materials):
             eligible = np.flatnonzero((facing[scoped] > 1e-6) & (scores[scoped] < facing[scoped])
                                       & (low >= [xmin, ymin]).all(axis=1)
                                       & (high <= [xmax, ymax]).all(axis=1))
+            if 'front_layer' in material:
+                target = material['front_layer'] & (material['front_owners'] == owner)
+                validated = _visible_front_layer(corners, normals, scoped[eligible],
+                                                 target, material['front_camera'])
+                report[-1]['frontLayerWitnessFaces'] += int(len(validated))
+                eligible = np.searchsorted(scoped, validated)
             footprint = _owned_chart_footprints(projected[eligible, :, :2], valid)
             eligible = eligible[footprint]
             if not len(eligible):
