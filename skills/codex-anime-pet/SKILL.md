@@ -213,6 +213,15 @@ The image-generation tool is called by the active Codex session. Local scripts p
 Use the bundled read-only local preview for the exact build revision. Its HTTP surface serves preview resources only; generation and recovery run through the conversation and CLI.
 For an assembled build, switch outfits in the preview to compare their geometry and motion at the same yaw.
 
+Run `audit-appearance --project <directory> --revision <revision> --outfit <id> --action <id>`
+to inspect disconnected visible pieces at several points in an action. Repeat `--yaw <degrees>`
+and `--time-ms <milliseconds>` for a specific artifact, or use `--samples <count>` for evenly
+spaced times at each angle. Review the captured PNGs and the local report. Recent builds can
+identify the triangles contributing to each piece. Older previews can still provide the color
+images. Exit code 0 means the sampled poses passed the detached-piece check, 2 means they
+need review or lack sufficient evidence, and 1 indicates an execution error. Check connected
+texture ghosts, anatomy, and timing in full playback as well.
+
 Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Use the existing Codex host; do not register pets or avatars, invoke cloud Pets lifecycle tools, or overwrite another host's identity.
 
 Use `inspect-host` to read the selected visible host. For pre-install native

@@ -149,7 +149,7 @@
    dispose(){if(disposed)return;disposed=true;canvas.removeEventListener('webglcontextlost',lost);canvas.removeEventListener('webglcontextrestored',restored);for(const resource of prepared.values())resource.dispose();prepared.clear();active.dispose();}
   };
  }
- async function prepareResources(canvas,scene,{baseURL,onInitializationPhase,isCurrent,jointWeightChannels,fetchResource=globalThis.fetch.bind(globalThis)}={}){
+ async function prepareResources(canvas,scene,{baseURL,onInitializationPhase,isCurrent,jointWeightChannels,faceIds=false,fetchResource=globalThis.fetch.bind(globalThis)}={}){
   if(typeof fetchResource!=='function')throw Error('fetchResource must be a function');
   const initialization=[];
   const measured=(name,start,kind='synchronous')=>{const record={name,startMs:start,endMs:performance.now(),kind};record.durationMs=record.endMs-start;initialization.push(record);onInitializationPhase?.(record);};
@@ -194,7 +194,9 @@
     return 'if(int(joints[k])=='+joint+') visibleWeights['+i+']+=weights[k];';
    }).join('\n');
   }
-  const weightColor=weightAssignments?'color.rgb=visibleWeights;':'';
+  if(faceIds&&triangles.length/3>0xffffff)throw Error('Face ID readback exceeds RGB24 capacity');
+  const auditColor=faceIds?'color.rgb=vec3(float(faceCode & 255u),float((faceCode >> 8u) & 255u),float(faceCode >> 16u))/255.0;':
+    weightAssignments?'color.rgb=visibleWeights;':'';
   const directional=scene.directionalPaint,coverage=scene.inferredCoverageFaces;
   const backingOwners=scene.opaqueBackingOwners??[];
   if(!Array.isArray(backingOwners)||backingOwners.some(owner=>!Number.isSafeInteger(owner)||owner<0)){
@@ -442,23 +444,26 @@
   for(const name of morphNames){const channel=scene.expressionMorphs.channels[name];for(let i=0;i<channel.indices.length;i++){const id=channel.indices[i];morphSignatures.set(id,(morphSignatures.get(id)||'')+'|'+name+':'+channel.deltas[i].join(','));}}
   const useFaceOwner=Boolean(cutoutMask||excludedOwners.length);
   if(useFaceOwner&&(!scene.face_owners||scene.face_owners.length*3!==triangles.length))throw Error('Directional material selection requires one owner per triangle');
-  const stride=useFaceOwner?20:19;
-  const vertexCapacity=backUV||useFaceOwner?triangles.length:Math.min(triangles.length,count*2);
+  const stride=(useFaceOwner?20:19)+Number(faceIds);
+  const vertexCapacity=faceIds||backUV||useFaceOwner?triangles.length:Math.min(triangles.length,count*2);
   const underpaintCorners=underpaint?.layers.reduce((total,layer)=>total+layer.faces.length*3,0)??0;
   const streamedBack=streamed&&backUV;
   const packedVertices=new Float32Array((vertexCapacity+underpaintCorners)*stride),vertexIds=streamed&&!backUV?null:new Map(),indices=new Uint32Array(triangles.length),sourceCorners=new Int32Array(count*2);let gpuVertexCount=0;sourceCorners.fill(-1);
   sliceStart=performance.now();deadline=sliceStart+3;
   for(let i=0;i<triangles.length;i++){
    const v=triangles[i],observed=(known[Math.floor(i/3)]||inferredMaterial?.[Math.floor(i/3)])?1:0,slot=v*2+observed;
-   const first=streamedBack?sourceCorners[slot]:-1;
-   let id=backUV?-1:sourceCorners[slot];
+   const first=streamedBack&&!faceIds?sourceCorners[slot]:-1;
+   let id=faceIds||backUV?-1:sourceCorners[slot];
    const faceOwner=useFaceOwner?scene.face_owners[Math.floor(i/3)]:0;
    if(first>=0&&backUV[first*2]===backUV[i*2]&&backUV[first*2+1]===backUV[i*2+1]&&!!backAvailable?.[Math.floor(first/3)]===!!backAvailable?.[Math.floor(i/3)])id=indices[first];
    if(id>=0&&useFaceOwner&&packedVertices[id*stride+19]!==faceOwner)id=-1;
    if(id<0){const p=v*3,u=v*2,s=v*4;
     const row=[positions[p],positions[p+1],positions[p+2],uv[u],uv[u+1],skinIds[s],skinIds[s+1],skinIds[s+2],skinIds[s+3],skinWeights[s],skinWeights[s+1],skinWeights[s+2],skinWeights[s+3],observed,v,semanticOwners[v],backUV?backUV[i*2]:uv[u],backUV?backUV[i*2+1]:uv[u+1],backAvailable?.[Math.floor(i/3)]?1:0];
     if(useFaceOwner)row.push(faceOwner);
-    if(streamedBack){
+    if(faceIds){
+     row.push(Math.floor(i/3)+1);
+     id=gpuVertexCount++;packedVertices.set(row,id*stride);
+    }else if(streamedBack){
      // World streams already keep each input vertex's dynamic identity. Only
      // its front visibility and per-corner back material can create variants.
      if(first<0){id=gpuVertexCount++;sourceCorners[slot]=i;packedVertices.set(row,id*stride);}
@@ -501,6 +506,7 @@ layout(location=2)in vec4 joints;layout(location=3)in vec4 weights;layout(locati
 layout(location=6)in float ownerId;layout(location=7)in vec2 backUV;layout(location=8)in float backKnown;
 ${weightAssignments?'out vec3 visibleWeights;':''}
 ${useFaceOwner?'layout(location=11)in float materialOwnerId;flat out float materialOwner;':''}
+${faceIds?'layout(location=12)in float triangleCode;flat out highp uint faceCode;':''}
 ${underpaint?`layout(location=9)in vec3 underpaintCoordinates;
 out vec2 underpaintUV;flat out int underpaintLayer;`:''}
 uniform mat4 jointMatrices[${jointCount}];uniform vec3 jointRest[${jointCount}];uniform mat4 rootMatrix;uniform vec2 imageSize;uniform vec4 viewBox;uniform float yaw;
@@ -521,6 +527,7 @@ void main(){vec3 morphed=position;int id=int(vertexId);for(int channel=0;channel
  p=rootMatrix*p;
  ${weightAssignments?`visibleWeights=vec3(0.0);for(int k=0;k<4;k++){${weightAssignments}}`:''}
  ${useFaceOwner?'materialOwner=materialOwnerId;':''}
+ ${faceIds?'faceCode=uint(triangleCode);':''}
  vec3 center=vec3((imageSize-1.0)*0.5,0.0);vec3 q=p.xyz-center;float c=cos(yaw),s=sin(yaw);q=vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z)+center;
  ${directional?`
  directionalUV=vec2(-1.0);
@@ -617,6 +624,7 @@ void main(){vec3 morphed=position;int id=int(vertexId);for(int channel=0;channel
   const fragment=`#version 300 es
 precision highp float;uniform sampler2D paint;${coverage?'uniform float inferredCoverageWeight;':''}${palmMaterials?'uniform vec3 palmMaterial;':''}${upperArms?'uniform float faceMaskOwner;':''}in vec2 sourceUV;in vec2 backSourceUV;flat in float observed;flat in float backObserved;flat in float semanticOwner;out vec4 color;
 ${occlusion?'uniform bool occlusionMask;':''}
+${faceIds?'flat in highp uint faceCode;':''}
 ${weightAssignments?'in vec3 visibleWeights;':''}
 ${revealedSurface?'uniform bool drawingRevealedSurface;':''}
 ${liningRange?'uniform bool drawingLining;':''}
@@ -741,7 +749,7 @@ ${resolveBacking?`vec4 overBacking(vec4 front){
  vec4 behind=texelFetch(coverageImage,ivec2(gl_FragCoord.xy),0);
  float through=behind.a*(1.0-front.a);
  if(through<=0.0)return front;
- return vec4((front.rgb*front.a+behind.rgb*through)/(front.a+through),front.a+through);
+ return vec4(${faceIds?'(front.a>=through?front.rgb:behind.rgb)':'(front.rgb*front.a+behind.rgb*through)/(front.a+through)'},front.a+through);
 }`:''}
 void main(){
 ${directional?`
@@ -761,7 +769,7 @@ ${upperArms?'if(faceMaskOwner>0.0 && semanticOwner!=faceMaskOwner)discard;':''}
   ${revealedSurface?'if(drawingRevealedSurface)opacity*=raisedSide<0.0?raisedWeights.x:raisedWeights.y;':''}
   if(opacity<0.5/255.0)discard;
   color=vec4(ink.rgb,opacity);
-  ${weightColor}
+  ${auditColor}
   ${viewLining?'color=overBacking(color);':''}
   gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
   return;
@@ -772,7 +780,7 @@ ${palmMaterials?`if(palmMaterial.z>0.0){
  float a=mix(ink.a,poseInk.a,palmMaterial.z);
  if(a<=0.0)discard;
  color=vec4(mix(ink.rgb*ink.a,poseInk.rgb*poseInk.a,palmMaterial.z)/a,a);
- ${weightColor}
+ ${auditColor}
  ${resolveBacking?'color=overBacking(color);':''}
  gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
  return;
@@ -861,7 +869,7 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
  ${coverage?'color.a*=inferredCoverageWeight;':''}
  ${cutoutRules}
  ${backingOwners.length?'if(opaqueBackingPass&&color.a<254.5/255.0)discard;':''}
- ${weightColor}
+ ${auditColor}
  ${resolveBacking?'color=overBacking(color);':''}
  }`;
   let program,buffer,indexBuffer,vao,texture,morphTexture,worldTexture,worldTextureData,mouthTextures,lidTextures,groupLocations,morphWidth,locations,ready=false,disposed=false,frames=0,rebuilds=0;
@@ -965,6 +973,7 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);
    const attributes=[[0,3,0],[1,2,3],[2,4,5],[3,4,9],[4,1,13],[5,1,14],[6,1,15],[7,2,16],[8,1,18]];
    if(useFaceOwner)attributes.push([11,1,19]);
+   if(faceIds)attributes.push([12,1,stride-1]);
    for(const[index,width,offset]of attributes){gl.enableVertexAttribArray(index);gl.vertexAttribPointer(index,width,gl.FLOAT,false,stride*4,offset*4);}
    if(sleeves){
     sleeveBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,sleeveBuffer);
@@ -1422,7 +1431,17 @@ return loc;});
    }
    frames++;return true;
   }
-  return {draw,setJointMatrices,initialization,contextLost(){ready=false;},contextRestored(){buildSync();rebuilds++;},readPixels(){if(!ready||disposed)throw Error('No readable context');const raw=new Uint8Array(canvas.width*canvas.height*4),top=new Uint8Array(raw.length);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,raw);const row=canvas.width*4;for(let y=0;y<canvas.height;y++)top.set(raw.subarray(y*row,(y+1)*row),(canvas.height-y-1)*row);return top;},status(){
+  function readPixels(){
+   if(!ready||disposed)throw Error('No readable context');
+   const row=canvas.width*4;
+   const raw=new Uint8Array(row*canvas.height),top=new Uint8Array(raw.length);
+   gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,raw);
+   // Sub-byte coverage can write an ID while its RGBA8 alpha rounds to zero.
+   if(faceIds)for(let i=0;i<raw.length;i+=4)if(raw[i+3]===0)raw.fill(0,i,i+3);
+   for(let y=0;y<canvas.height;y++)top.set(raw.subarray(y*row,(y+1)*row),(canvas.height-y-1)*row);
+   return top;
+  }
+  return {draw,setJointMatrices,initialization,contextLost(){ready=false;},contextRestored(){buildSync();rebuilds++;},readPixels,status(){
    const expressionStatus=expressions?.status()??{channels:[],unboundExpressions:[]};
    if(underpaintNames){
     expressionStatus.externalChannels=[...new Set([...(expressionStatus.externalChannels??[]),...underpaintNames])];
@@ -1431,7 +1450,7 @@ return loc;});
    return {ready,disposed,frames,rebuilds,parallelShaderCompile,preparationSliceMaxMs:Math.max(0,...slices),internalAnimationLoop:false,vertices:count,gpuVertices:gpuVertexCount,indexedDrawing:true,triangles:triangles.length/3,joints:jointCount,expressions:expressionStatus};
   },dispose:disposeResources};
  }
- return {create,decodeSceneJSON};
+ return {create,decodeSceneJSON,faceIdEncoding:'rgb24-le-plus-one'};
 });
 
 

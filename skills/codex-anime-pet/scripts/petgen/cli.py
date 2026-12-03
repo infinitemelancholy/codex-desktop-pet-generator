@@ -37,7 +37,7 @@ def parser():
     segment.add_argument('--refine', action='store_true', help='Use a second SAM pass guided by the reviewed point prompts')
     segment.add_argument('--external-root', type=Path, help='Optional existing SAM 2 installation and model cache')
     for name in ('import', 'status', 'prepare', 'analyze-motion', 'attach', 'build', 'assemble', 'check',
-                 'record-evidence', 'preview', 'render-video', 'package', 'review-native', 'install', 'rollback'):
+                 'record-evidence', 'preview', 'audit-appearance', 'render-video', 'package', 'review-native', 'install', 'rollback'):
         command = commands.add_parser(name)
         command.add_argument('--project', required=True, type=Path)
         if name == 'import':
@@ -85,8 +85,17 @@ def parser():
             command.add_argument('--outfit', required=True, action='append', metavar='OUTFIT=REVISION',
                                  help='Repeat in desired order; the first outfit is the explicit default')
             command.add_argument('--revision', help='New candidate revision; existing revisions are preserved')
-        elif name in ('check', 'record-evidence', 'preview', 'render-video', 'package', 'review-native', 'install', 'rollback'):
+        elif name in ('check', 'record-evidence', 'preview', 'audit-appearance', 'render-video', 'package', 'review-native', 'install', 'rollback'):
             command.add_argument('--revision', required=name != 'check')
+            if name == 'audit-appearance':
+                command.add_argument('--outfit', help='Outfit ID in the frozen revision')
+                command.add_argument('--action', default='idle', help='Action ID in the frozen revision')
+                command.add_argument('--yaw', type=float, action='append', help='Camera angle in degrees, repeatable')
+                clock = command.add_mutually_exclusive_group()
+                clock.add_argument('--samples', type=int, default=9, help='Sample count per angle across the action')
+                clock.add_argument('--time-ms', type=float, action='append', help='Exact action time in milliseconds, repeatable')
+                command.add_argument('--output', type=Path, help='New local directory for captured frames and report')
+                command.add_argument('--browser', type=Path, help='Chrome or Edge executable')
             if name == 'check':
                 command.add_argument('--require', choices=('resources', 'installable', 'accepted'), default='resources',
                                      help='Exit successfully only when the selected level passes. Accepted includes post-install checks and user acceptance.')
@@ -197,6 +206,11 @@ def dispatch(args):
     if args.command == 'check':
         from .compilation import check_build
         return check_build(args.project, revision=args.revision)
+    if args.command == 'audit-appearance':
+        from .render_audit import audit_appearance
+        return audit_appearance(args.project, args.revision, outfit=args.outfit, action_id=args.action,
+                                output=args.output, yaw_degrees=args.yaw, samples=args.samples,
+                                time_ms=args.time_ms, browser=args.browser)
     if args.command == 'record-evidence':
         from .deployment import record_build_evidence
         return record_build_evidence(args.project, args.revision, args.gate, args.status,
@@ -252,6 +266,8 @@ def main(argv=None):
         return 130
     # Escaped JSON survives Windows pipes even when the consumer uses a different code page.
     print(json.dumps(result, ensure_ascii=not sys.stdout.isatty(), indent=2, allow_nan=False, default=str))
+    if args.command == 'audit-appearance' and result['status'] != 'pass':
+        return 2
     if args.command == 'check':
         if not result['resourceHashesPassed']:
             return 1
