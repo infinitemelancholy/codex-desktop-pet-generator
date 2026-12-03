@@ -103,6 +103,13 @@ def scene_dependencies(scene):
     dependencies.extend((material, 'textureURL') for group in groups
                         for material in group.values() if 'textureURL' in material)
     dependencies.extend((scene[key], 'textureURL') for key in ('directionalPaint', 'directionalFlow', 'directionalCutout', 'frontUnderpaint') if key in scene)
+    evidence = scene.get('materialEvidence', {})
+    if (not isinstance(evidence, dict) or any(side not in ('front', 'back')
+            or not isinstance(record, dict) or 'textureURL' not in record
+            or not re.fullmatch(r'[a-f0-9]{64}', str(record.get('textureSha256', '')))
+            for side, record in evidence.items())):
+        raise ValueError('Material evidence requires front or back records with a texture URL and SHA-256')
+    dependencies.extend((record, 'textureURL') for record in evidence.values())
     return dependencies
 
 

@@ -50,11 +50,15 @@ def _visible_source_samples(projected_triangles, image, points, labels, owners):
 
 
 def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
+    evidence = np.zeros_like(atlas)
+    evidence[..., 3] = 255
+    evidence[..., 1] = np.where(atlas[..., 3] > 0, 255, 0)
+    evidence[0, -1, :3] = 0
     """Sample visible source paint on the exposed parts of otherwise unknown faces."""
     missing = np.flatnonzero(~hull['known_faces'])
     recovered = np.zeros(len(hull['triangles']), bool)
     if not missing.size:
-        return atlas, uv, recovered, {}, 0
+        return atlas, uv, recovered, {}, 0, evidence
 
     corners = hull['positions'][hull['triangles']]
     normals = hull['face_normals'][missing]
@@ -79,7 +83,7 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
         projected_views.append((image, labels, projected, facing, supported))
     candidates = np.flatnonzero(support)
     if not candidates.size:
-        return atlas, uv, recovered, {}, 0
+        return atlas, uv, recovered, {}, 0, evidence
 
     # Store a fixed triangular chart in each tile. The nearest texel on a
     # hypotenuse tie can be one step outside, so sample those texels on the edge.
@@ -122,7 +126,7 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
     recovered[faces] = True
     tile_count = len(faces)
     if not tile_count:
-        return atlas, uv, recovered, {}, 0
+        return atlas, uv, recovered, {}, 0, evidence
     height, width = atlas.shape[:2]
     packed_width = max(width, tile_size)
     tiles_per_row = packed_width // tile_size
@@ -130,6 +134,9 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
     packed_size = np.array([packed_width, height + rows * tile_size])
     packed = np.zeros((packed_size[1], packed_size[0], 4), np.uint8)
     packed[:height, :width] = atlas
+    packed_evidence = np.zeros_like(packed)
+    packed_evidence[..., 3] = 255
+    packed_evidence[:height, :width] = evidence
     uv *= np.array([width, height]) / packed_size
     corners_uv = np.array([[0, 0], [steps, 0], [0, steps]])
     extended_texels = 0
@@ -138,6 +145,10 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
         top = height + index // tiles_per_row * tile_size
         tile = packed[top:top+tile_size, left:left+tile_size]
         tile[:] = [255, 0, 255, 255]
+        labeled = packed_evidence[top:top+tile_size, left:left+tile_size]
+        labeled[..., 0] = 255
+        confirmed = origins >= 0
+        labeled[sample_y[confirmed], sample_x[confirmed], :2] = [0, 255]
         tile[sample_y, sample_x] = samples
         if extension_distance and (origins < 0).any():
             visible = np.flatnonzero(origins >= 0)
@@ -147,11 +158,12 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
             near = distance <= extension_distance
             targets = unseen[near]
             tile[sample_y[targets], sample_x[targets]] = samples[visible[nearest[near]]]
+            labeled[sample_y[targets], sample_x[targets], :2] = 0
             extended_texels += len(targets)
         uv[face] = (np.array([left + .5, top + .5]) + corners_uv) / packed_size
     counts = np.bincount(source_indices[source_indices >= 0], minlength=len(views))
     attributed = {view['sourceId']: int(count) for view, count in zip(views, counts) if count}
-    return packed, uv, recovered, attributed, extended_texels
+    return packed, uv, recovered, attributed, extended_texels, packed_evidence
 
 
 def _extend_neighbor_charts(hull, uv, partial, limit):
@@ -284,7 +296,7 @@ def build_registered_views(root, project, specification, front_source):
     for index, start in enumerate(starts):
         selected = hull['face_source_index'] == index
         uv[selected] = (hull['source_uv'][selected] + [start+.5, .5]) / [atlas.shape[1], atlas.shape[0]]
-    atlas, uv, recovered, patch_samples, extended_texels = _bake_partial_charts(hull, views, atlas, uv, extension)
+    atlas, uv, recovered, patch_samples, extended_texels, material_evidence = _bake_partial_charts(hull, views, atlas, uv, extension)
     extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
     back_fields, back_report = {}, []
     if 'backMaterials' in document:
@@ -302,6 +314,7 @@ def build_registered_views(root, project, specification, front_source):
                 inferred_material_available=recovered | extended,
                 face_source_index=hull['face_source_index'], texture=front['rgba'].copy(),
                 material_atlas=atlas.copy(),
+                material_evidence=material_evidence,
                 binding_positions=(hull['positions']-np.asarray(camera['center']))*scale + [*camera['principalPoint'], 0.],
                 binding_vertex_owners=hull['binding_vertex_owners'], binding_triangles=hull['triangles'],
                 shared_grid_ids=hull['triangles'].reshape(-1), **back_fields)

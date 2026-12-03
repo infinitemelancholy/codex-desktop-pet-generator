@@ -185,20 +185,23 @@ _AUDIT_CAPTURE = r"""
   const owners = scene?.face_owners;
   const hasFaceIds = window.PetModelRenderer?.faceIdEncoding === 'rgb24-le-plus-one' &&
    (Array.isArray(owners) || ArrayBuffer.isView(owners)) && owners.length>0;
+  const hasMaterialIds=hasFaceIds&&owners.length<=0xfffff&&PetModelRenderer.materialIdEncoding==='rgb20-face-plus-one-bit20-side-bit21-state';
+  const clocks=[];
   const faceCanvas = hasFaceIds ? document.createElement('canvas') : null;
   let faceRenderer;
   if (hasFaceIds) {
    faceCanvas.width=actor.width;faceCanvas.height=actor.height;
    faceRenderer = await PetModelRenderer.create(faceCanvas, scene,
-    {baseURL:new URL(options.resourceBase ?? location.href,location.href).href,faceIds:true});
+    {baseURL:new URL(options.resourceBase ?? location.href,location.href).href,faceIds:true,materialIds:hasMaterialIds});
   }
   const protectedRanges = Object.entries(scene?.frontContactPalmFrom ?? {}).flatMap(([side, start]) => {
    const name = 'replacement' + side[0].toUpperCase() + side.slice(1);
    const span = scene.frontContactFaces?.[name];
    return span ? [[start, span[1]]] : [];
   });
-  await post('plan', JSON.stringify({durationMs, plan, hasFaceIds,
+  await post('plan', JSON.stringify({durationMs, plan, hasFaceIds, hasMaterialIds,
    ownerCount:hasFaceIds ? owners.length : 0, protectedRanges,
+   materialEvidence:hasMaterialIds ? (scene?.materialEvidence ?? {}) : {},
    detachedOwners:scene?.appearanceAuditDetachedOwners ?? []}));
   if (hasFaceIds) {
    const bytes = new ArrayBuffer(4*owners.length);
@@ -209,6 +212,8 @@ _AUDIT_CAPTURE = r"""
   for (let i = 0; i < plan.length; i++) {
    const {yaw, timeMs} = plan[i];
    preview.captureFrame(0, {actionId:options.action, yawDegrees:yaw, startMs:timeMs});
+   const keys=['sourceFrameId','sourceClockMs','sourcePtsMs','sourceNextFrameId','sourceNextPtsMs','sampleTimeMs','sourceSpanMode'];
+   clocks.push(Object.fromEntries(keys.map(key=>[key,packet?.[key]??null])));
    await post('rgba/' + i, await png(actor, true));
    if (hasFaceIds) {
     if (faceCanvas.width !== actor.width || faceCanvas.height !== actor.height) {
@@ -219,7 +224,7 @@ _AUDIT_CAPTURE = r"""
    }
   }
   faceRenderer?.dispose();
-  await post('done', '');
+  await post('done', JSON.stringify(clocks));
   window.close();
  } catch (error) {
   await post('error', String(error.message ?? error).slice(0, 2000));
@@ -271,7 +276,9 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     plan = json.loads(body)
                     expected_count = len(yaws)*(count if times is None else len(times))
                     if (state['plan'] is not None or len(plan['plan']) != expected_count or
-                            type(plan['hasFaceIds']) is not bool or type(plan['ownerCount']) is not int or
+                            type(plan['hasFaceIds']) is not bool or type(plan['hasMaterialIds']) is not bool or
+                            (plan['hasMaterialIds'] and (not plan['hasFaceIds'] or plan['ownerCount'] > 0xfffff)) or
+                            type(plan['ownerCount']) is not int or
                             not 0 <= plan['ownerCount'] <= 0xffffff or bool(plan['ownerCount']) != plan['hasFaceIds']):
                         raise ValueError('The preview returned an invalid audit capture plan')
                     state['plan'] = plan
@@ -290,7 +297,8 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     shot, kind = divmod(state['received'], len(filenames))
                     if not index.isdecimal() or int(index) != shot or shot >= len(plan['plan']) or method != filenames[kind]:
                         raise ValueError('Audit sample arrived out of order')
-                    raster_path = destination / f'{shot:04d}-{method}.png'
+                    label = 'material-ids' if method == 'ids' and plan['hasMaterialIds'] else method
+                    raster_path = destination / f'{shot:04d}-{label}.png'
                     if method == 'ids':
                         if len(body) != width*height*4:
                             raise ValueError('Face ID bytes do not match the capture dimensions')
@@ -306,6 +314,10 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
                     plan = state['plan']
                     if plan is None or state['received'] != len(plan['plan'])*(2 if plan['hasFaceIds'] else 1):
                         raise ValueError('Preview ended before every planned sample arrived')
+                    clocks = json.loads(body)
+                    if not isinstance(clocks, list) or len(clocks) != len(plan['plan']):
+                        raise ValueError('Source clock records do not match the capture plan')
+                    plan['sourceClocks'] = clocks
                 elif method == 'error':
                     raise ValueError(body.decode('utf-8', errors='replace'))
                 else:
@@ -415,15 +427,44 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                 owners = np.frombuffer(file.read(), dtype='<i4').tolist()
         palms = {face for first, last in capture['protectedRanges'] for face in range(first, last)}
 
+        material_samples = []
+        owner_array = np.asarray(owners, dtype=np.int32)
         def witnessed_frames():
             for i, _ in enumerate(capture['plan']):
                 with Image.open(native(destination/f'{i:04d}-rgba.png')) as picture:
                     rgba = np.asarray(picture.convert('RGBA'))
                 ids = None
                 if capture['hasFaceIds'] and owners:
-                    with Image.open(native(destination/f'{i:04d}-ids.png')) as labels:
+                    suffix = 'material-ids' if capture['hasMaterialIds'] else 'ids'
+                    with Image.open(native(destination/f'{i:04d}-{suffix}.png')) as labels:
                         codes = np.asarray(labels.convert('RGBA'), dtype=np.int32)
-                        ids = codes[..., :3] @ np.array([1, 256, 65536]) - 1
+                        packed = codes[..., :3] @ np.array([1, 256, 65536])
+                        if capture['hasMaterialIds']:
+                            raster = codes.astype(np.uint8)
+                            raster[..., 2] &= 15
+                            with open_path(destination/f'{i:04d}-ids.png', 'wb') as out:
+                                Image.fromarray(raster).save(out, format='PNG')
+                            ids = (packed & 0xfffff) - 1
+                            facing = (packed >> 20) & 1
+                            states = packed >> 21
+                            visible = codes[..., 3] > 20
+                            if np.any(visible & ((ids < 0) | (ids >= len(owner_array)) | (states > 4))):
+                                raise ValueError('Material audit returned a visible pixel without a valid face and state')
+                            present_ids = ids[visible]
+                            rows = np.column_stack((facing[visible], owner_array[present_ids], states[visible]))
+                            ordered, counts = np.unique(rows, axis=0, return_counts=True)
+                            grouped = [dict(side=('front','back')[side], owner=int(owner),
+                                            status=('evidence-unavailable','unbound','unknown-texel','source-bound','intentional-layer')[state],
+                                            pixels=int(n)) for (side,owner,state),n in zip(ordered,counts)]
+                            failures = visible & np.isin(states, (1,2))
+                            faces, hits = np.unique(ids[failures], return_counts=True)
+                            material_samples.append(dict(alphaThreshold=20, validVisiblePixels=int(visible.sum()),
+                                groups=grouped, unboundPixels=int((visible & (states==1)).sum()),
+                                unknownTexelPixels=int((visible & (states==2)).sum()),
+                                evidenceUnavailablePixels=int((visible & (states==0)).sum()),
+                                missingFaces=[dict(face=int(face), pixels=int(n)) for face,n in zip(faces,hits)]))
+                        else:
+                            ids = packed - 1
                         ids[codes[..., 3] == 0] = -1
                 yield RenderedSample(str(i), rgba, ids)
 
@@ -433,21 +474,70 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         action_duration_ms = capture['durationMs']
         for i, (sample, clock) in enumerate(zip(audit['samples'], capture['plan'], strict=True)):
             sample.update(clock)
+            sample['sourceClock'] = capture['sourceClocks'][i]
+            if capture['hasMaterialIds']:
+                sample['materialAudit'] = material_samples[i]
+                sample['materialIds'] = f'{i:04d}-material-ids.png'
             sample['rgba'] = f'{i:04d}-rgba.png'
             if capture['hasFaceIds'] and owners:
                 sample['faceIds'] = f'{i:04d}-ids.png'
         result["sampleCoverageComplete"] = audit.pop("coverageComplete")
         result.update(audit)
+        detached_status = result['status']
         result.update(durationMs=action_duration_ms, yawDegrees=list(yaws),
                       requestedCaptures=len(capture['plan']),
                       sourceAttribution='face-ids' if capture['hasFaceIds'] and owners else 'unavailable')
+        available = capture['hasMaterialIds']
+        atlas_evidence = capture['materialEvidence'] if available else {}
+        unresolved = {}
+        for sample in audit['samples']:
+            for record in sample.get('materialAudit', {}).get('groups', []):
+                if record['status'] not in ('unbound', 'unknown-texel'):
+                    continue
+                key = record['side'], record['owner'], record['status']
+                row = unresolved.setdefault(key, dict(record, pixels=0, affectedCaptures=0, peak={}))
+                row['pixels'] += record['pixels']
+                row['affectedCaptures'] += 1
+                if record['pixels'] > row['peak'].get('pixels', 0):
+                    row['peak'] = dict(pixels=record['pixels'], yaw=sample['yaw'], timeMs=sample['timeMs'],
+                                       sourceClock=sample['sourceClock'], materialIds=sample['materialIds'])
+            if available and not atlas_evidence:
+                sample['materialAudit']['unknownTexelPixels'] = None
+        unbound_pixels = sum(w['unboundPixels'] for w in material_samples)
+        unknown_texels = sum(w['unknownTexelPixels'] or 0 for w in material_samples)
+        unavailable_pixels = sum(w['evidenceUnavailablePixels'] for w in material_samples)
+        visible_pixels = sum(w['validVisiblePixels'] for w in material_samples)
+        material_status = (
+            'fail' if unbound_pixels or unknown_texels else
+            'unassessed' if not available or not atlas_evidence or not visible_pixels or unavailable_pixels else 'pass')
+        result['materialCoverage'] = dict(status=material_status)
+        result['detachedComponents'] = dict(status='fail' if detached_status == 'review_required' else detached_status)
+        if material_status == 'fail':
+            result['status'] = 'fail'
+        elif detached_status == 'pass' and material_status == 'unassessed':
+            result['status'] = 'unassessed'
+        result['materialAudit'] = dict(
+            assessment='visible-material-branches',
+            pixelsAboveAlpha=20,
+            status='sampled' if available else 'unavailable',
+            colorHeuristic=False,
+            pixelEncoding='rgb20-face-plus-one-bit20-side-bit21-state' if available else None,
+            atlasEvidence=atlas_evidence or 'unavailable',
+            sourceClockCaptures=sum(row.get('sourceFrameId') is not None and row.get('sourceClockMs') is not None
+                                    for row in capture['sourceClocks']),
+            unboundPixels=unbound_pixels if available else None,
+            unknownTexelPixels=unknown_texels if atlas_evidence else None,
+            evidenceUnavailablePixels=unavailable_pixels if available else None,
+            missingByOwner=sorted(unresolved.values(), key=lambda row: (-row['pixels'], row['side'], row['owner'])),
+        )
         if owners:
             result.update(faceOwners='face-owners.i32le', faceOwnerCount=len(owners),
                           faceOwnersSha256=sha256(destination/'face-owners.i32le'))
         if 'profileCleanupError' in capture:
             result['profileCleanupError'] = capture['profileCleanupError']
     except (OSError, ValueError, RuntimeError) as exc:
-        result.update(status='unassessed', error=str(exc))
+        result.update(status='unassessed', materialCoverage={'status':'unassessed'},
+                      detachedComponents={'status':'unassessed'}, error=str(exc))
         write_json(path, result)
         raise RuntimeError(f'Appearance audit failed; see {path}: {exc}') from exc
     write_json(path, result)

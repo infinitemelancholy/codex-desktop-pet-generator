@@ -65,6 +65,8 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 
 多视角构建的 `multiview-report.json` 会标出哪张登记图与正面轮廓冲突。抬臂或转身后露出袖里、领口或裙里时，可以为同一角色和服装补画该部件的反面，再将这张图登记到相应位置。具体的相机、蒙版和来源字段见[多视角构建约定](skills/codex-anime-pet/references/project-contract.md)。
 
+新版多视角模型会随图集保存每处颜色的来源。`audit-appearance` 可据此定位连在身体上的缺色，并列出影响最大的部件、正反面、角度和原片时刻。合法画进角色的品红色可以正常通过。旧模型缺少来源记录时，报告会标出无法判定的项目。
+
 ## 可选模型与开发入口
 
 - **图像分层**　`python skills/codex-anime-pet/scripts/setup_models.py --sam2` 安装 SAM 2。用角色图和语义描述生成部件蒙版，查看结果后可以按区域修正。[分层指南](skills/codex-anime-pet/references/segmentation.md)

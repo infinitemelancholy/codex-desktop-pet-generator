@@ -141,6 +141,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                 or back_known.shape != (len(mesh['triangles']),) or back_known.dtype.kind != 'b'):
             raise ValueError('Back material needs atlas UV per triangle corner and availability booleans per face')
     inferred_back_material = mesh.get('inferred_back_material_available')
+    paint_evidence = mesh.get('material_evidence')
+    reverse_evidence = mesh.get('back_material_evidence')
     reverse_paint = mesh.get('back_material_atlas')
     if reverse_paint is not None and (not back_fields or reverse_paint.ndim != 3
                                       or reverse_paint.shape[2] != 4 or reverse_paint.dtype != np.uint8
@@ -151,6 +153,10 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             raise ValueError('Inferred back material requires explicit back_face_uv and back_known_faces')
         if inferred_back_material.shape != (len(mesh['triangles']),) or inferred_back_material.dtype.kind != 'b':
             raise ValueError('Inferred back material availability must be booleans per face')
+    for name, evidence, source_image in (
+            ('front', paint_evidence, paint), ('back', reverse_evidence, reverse_paint)):
+        if evidence is not None and (source_image is None or evidence.shape != source_image.shape or evidence.dtype != np.uint8):
+            raise ValueError(f'Material evidence requires one RGBA8 texel per {name} atlas texel')
     facial_binding = build_facial_binding(mesh, raw_descriptor.get('features', {}),
         [pixels.shape[1], pixels.shape[0]], pixels, raw_descriptor.get('gazeFeatures', []),
         front_source_index=view_report['frontSourceIndex'] if view_report else 0,
@@ -466,6 +472,13 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         texture = target / "textures" / "source.png"
         texture.parent.mkdir()
         Image.fromarray(paint).save(texture)
+        material_evidence_refs = {}
+        for side, evidence_map in (('front', paint_evidence), ('back', reverse_evidence)):
+            if evidence_map is not None:
+                evidence_path = texture.with_name(f'material-evidence-{side}.png')
+                Image.fromarray(evidence_map).save(native(evidence_path))
+                material_evidence_refs[side] = dict(textureURL=evidence_path.relative_to(target).as_posix(),
+                                                    textureSha256=sha256(evidence_path))
         if reverse_paint is not None:
             reverse_texture = texture.with_name('reverse.png')
             Image.fromarray(reverse_paint).save(native(reverse_texture))
@@ -973,6 +986,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             surface['modelSha256'] = sha256(target / 'models' / (outfit_id + '.npz'))
         write_json(target / "recipe" / "descriptor.json", raw_descriptor)
         np.save(target / "recipe" / "owners.npy", owners, allow_pickle=False)
+        if material_evidence_refs:
+            scene['materialEvidence'] = material_evidence_refs
         write_json(target / "model-scene.json", scene, compact=True)
         runtime_names = MODEL_RUNTIME_FILES
         for name in runtime_names:

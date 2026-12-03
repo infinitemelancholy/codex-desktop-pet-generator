@@ -149,7 +149,7 @@
    dispose(){if(disposed)return;disposed=true;canvas.removeEventListener('webglcontextlost',lost);canvas.removeEventListener('webglcontextrestored',restored);for(const resource of prepared.values())resource.dispose();prepared.clear();active.dispose();}
   };
  }
- async function prepareResources(canvas,scene,{baseURL,onInitializationPhase,isCurrent,jointWeightChannels,faceIds=false,fetchResource=globalThis.fetch.bind(globalThis)}={}){
+ async function prepareResources(canvas,scene,{baseURL,onInitializationPhase,isCurrent,jointWeightChannels,faceIds=false,materialIds=false,fetchResource=globalThis.fetch.bind(globalThis)}={}){
   if(typeof fetchResource!=='function')throw Error('fetchResource must be a function');
   const initialization=[];
   const measured=(name,start,kind='synchronous')=>{const record={name,startMs:start,endMs:performance.now(),kind};record.durationMs=record.endMs-start;initialization.push(record);onInitializationPhase?.(record);};
@@ -194,9 +194,13 @@
     return 'if(int(joints[k])=='+joint+') visibleWeights['+i+']+=weights[k];';
    }).join('\n');
   }
+  faceIds ||= materialIds;
+  if(materialIds&&triangles.length/3>0xfffff)throw Error('Material ID readback exceeds RGB20 capacity');
   if(faceIds&&triangles.length/3>0xffffff)throw Error('Face ID readback exceeds RGB24 capacity');
-  const auditColor=faceIds?'color.rgb=vec3(float(faceCode & 255u),float((faceCode >> 8u) & 255u),float(faceCode >> 16u))/255.0;':
+  const auditColor=materialIds?`uint encoded=faceCode|(gl_FrontFacing?0u:1048576u)|(materialState<<21u);
+     color.rgb=vec3(float(encoded&255u),float((encoded>>8u)&255u),float(encoded>>16u))/255.0;`:faceIds?'color.rgb=vec3(float(faceCode & 255u),float((faceCode >> 8u) & 255u),float(faceCode >> 16u))/255.0;':
     weightAssignments?'color.rgb=visibleWeights;':'';
+  const materialMasks=materialIds?[scene.materialEvidence?.front,scene.materialEvidence?.back]:[];
   const directional=scene.directionalPaint,coverage=scene.inferredCoverageFaces;
   const backingOwners=scene.opaqueBackingOwners??[];
   if(!Array.isArray(backingOwners)||backingOwners.some(owner=>!Number.isSafeInteger(owner)||owner<0)){
@@ -444,6 +448,7 @@
   const underpaintTextureUnit=cutoutTextureUnit+Number(Boolean(cutoutMask));
   const coverageTextureUnit=underpaintTextureUnit+Number(Boolean(underpaint));
   const backTextureUnit=coverageTextureUnit+Number(resolveBacking);
+  const materialMaskUnit=backTextureUnit+Number(separateBack);
   const worldWidth=streamed?Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE),count):0,worldHeight=streamed?Math.ceil(count/worldWidth):0;
   // Material corners can share a GPU vertex only when their complete skin,
   // source UV, owner, visibility and morph response are identical. Keep the
@@ -634,6 +639,8 @@ precision highp float;uniform sampler2D paint;${coverage?'uniform float inferred
 ${separateBack?'uniform sampler2D backPaint;vec4 surfacePaint(vec2 uv,bool reverse){return reverse?texture(backPaint,uv):texture(paint,uv);}':''}
 ${occlusion?'uniform bool occlusionMask;':''}
 ${faceIds?'flat in highp uint faceCode;':''}
+${materialMasks.map((mask,index)=>mask?'uniform highp sampler2D materialMask'+index+';':'').join(' ')}
+${materialIds?'bool auditPaintAdjusted=false;':''}
 ${weightAssignments?'in vec3 visibleWeights;':''}
 ${revealedSurface?'uniform bool drawingRevealedSurface;':''}
 ${liningRange?'uniform bool drawingLining;':''}
@@ -738,6 +745,7 @@ vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy${separateBack?',bool rev
  float footprint=max(length(dx*size),length(dy*size));
  float strength=clamp((footprint-1.0)*0.5,0.0,1.0);
  if(strength==0.0||center.a==0.0)return center.rgb;
+ ${materialIds?'auditPaintAdjusted=true;':''}
  vec3 sum=center.rgb*center.a*4.0;
  float weight=center.a*4.0;
  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
@@ -750,7 +758,7 @@ vec3 filterMaterial(vec4 center,vec2 uv,vec2 dx,vec2 dy${separateBack?',bool rev
  return mix(center.rgb,sum/weight,strength);
 }`:''}
 vec4 applyGaze(vec2 lookupUV,vec4 ink){
- for(int eye=0;eye<${eyeCount};eye++){vec2 gaze=eyeGaze[eye];float eyeWide=eyeWideWeights[eye];if(dot(abs(gaze),vec2(1.0))<=0.000001&&eyeWide<=0.000001)continue;if(eyeRanges[eye].y<3||semanticOwner!=eyeOwner[eye]||!aperture(lookupUV,eye))continue;vec2 original=(lookupUV-eyeIris[eye].xy)/eyeIris[eye].zw,from=lookupUV-gaze*eyeTravel[eye],shifted=(from-eyeIris[eye].xy)/(eyeIris[eye].zw*(1.0-eyeWide*0.18));bool originalIris=dot(original,original)<1.0,movedIris=dot(shifted,shifted)<1.0&&aperture(from,eye);if(originalIris||movedIris){vec3 rgb=eyeWhite[eye].rgb;if(movedIris)rgb=texture(paint,eyeIris[eye].xy+(from-eyeIris[eye].xy)/(1.0-eyeWide*0.18)).rgb;ink=vec4(rgb,ink.a);}}
+ for(int eye=0;eye<${eyeCount};eye++){vec2 gaze=eyeGaze[eye];float eyeWide=eyeWideWeights[eye];if(dot(abs(gaze),vec2(1.0))<=0.000001&&eyeWide<=0.000001)continue;if(eyeRanges[eye].y<3||semanticOwner!=eyeOwner[eye]||!aperture(lookupUV,eye))continue;vec2 original=(lookupUV-eyeIris[eye].xy)/eyeIris[eye].zw,from=lookupUV-gaze*eyeTravel[eye],shifted=(from-eyeIris[eye].xy)/(eyeIris[eye].zw*(1.0-eyeWide*0.18));bool originalIris=dot(original,original)<1.0,movedIris=dot(shifted,shifted)<1.0&&aperture(from,eye);if(originalIris||movedIris){${materialIds?'auditPaintAdjusted=true;':''}vec3 rgb=eyeWhite[eye].rgb;if(movedIris)rgb=texture(paint,eyeIris[eye].xy+(from-eyeIris[eye].xy)/(1.0-eyeWide*0.18)).rgb;ink=vec4(rgb,ink.a);}}
 return ink;}
 vec4 sampleEyePaint(vec2 lookupUV){return applyGaze(lookupUV,texture(paint,lookupUV));}
 ${resolveBacking?`vec4 overBacking(vec4 front){
@@ -761,6 +769,7 @@ ${resolveBacking?`vec4 overBacking(vec4 front){
  return vec4(${faceIds?'(front.a>=through?front.rgb:behind.rgb)':'(front.rgb*front.a+behind.rgb*through)/(front.a+through)'},front.a+through);
 }`:''}
 void main(){
+${materialIds?'uint materialState=0u;':''}
 ${directional?`
  // Filter in tile coordinates so a screen pixel cannot pull from an adjacent pose or eye strip.
  vec2 tileSize=vec2(${directional.tileSize.join(',')});
@@ -781,6 +790,7 @@ ${upperArms?'if(faceMaskOwner>0.0 && semanticOwner!=faceMaskOwner)discard;':''}
   ${revealedSurface?'if(drawingRevealedSurface)opacity*=raisedSide<0.0?raisedWeights.x:raisedWeights.y;':''}
   if(opacity<0.5/255.0)discard;
   color=vec4(ink.rgb,opacity);
+  ${materialIds?'materialState=4u;':''}
   ${auditColor}
   ${viewLining?'color=overBacking(color);':''}
   gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
@@ -792,6 +802,7 @@ ${palmMaterials?`if(palmMaterial.z>0.0${separateBack?'&&!reverse':''}){
  float a=mix(ink.a,poseInk.a,palmMaterial.z);
  if(a<=0.0)discard;
  color=vec4(mix(ink.rgb*ink.a,poseInk.rgb*poseInk.a,palmMaterial.z)/a,a);
+ ${materialIds?'materialState=4u;':''}
  ${auditColor}
  ${resolveBacking?'color=overBacking(color);':''}
  gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
@@ -803,17 +814,26 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
    vec2 q=(sourceUV-box.xy)/(box.zw-box.xy);
    if(all(greaterThanEqual(q,vec2(0.0)))&&all(lessThanEqual(q,vec2(1.0)))){
      vec4 lidInk=paintedLid(lidPaint${i},q,faceGroups[${i}].lidWeight,${group.materials.eyelidClose.samples}.0);
-     ink.rgb=ink.rgb*(1.0-lidInk.a)+lidInk.rgb;
+     ${materialIds?'if(lidInk.a>0.0)auditPaintAdjusted=true;':''}ink.rgb=ink.rgb*(1.0-lidInk.a)+lidInk.rgb;
    }
  }
-`:` if(faceGroups[${i}].lidWeight>0.0&&semanticOwner==faceGroups[${i}].lidOwner&&(${eyes.map((eye,j)=>(eye.actorPrefix??"")===(groups[i].actorPrefix??"")?"aperture(sourceUV,"+j+")":null).filter(Boolean).join("||")||"false"})){for(int i=0;i<2;i++){vec4 box=faceGroups[${i}].lidRegions[i];vec2 q=(sourceUV-box.xy)/(box.zw-box.xy);if(all(greaterThanEqual(q,vec2(0.0)))&&all(lessThanEqual(q,vec2(1.0)))){${group.materials.eyelidClose?.renderMode==='source-compression-v1'?`float closure=faceGroups[${i}].lidWeight;float scale=1.0-0.985*closure;float sampleY=0.18+(q.y-0.18)/scale;if(q.y>0.18){if(sampleY<=1.0){vec2 lidUV=vec2(sourceUV.x,mix(box.y,box.w,sampleY));ink.rgb=sampleEyePaint(lidUV).rgb;}else{ink.rgb=faceGroups[${i}].lidSkinColor;}}`:`float cover=smoothstep(0.65,0.98,faceGroups[${i}].lidWeight)*smoothstep(0.18,0.38,q.y);ink.rgb=mix(ink.rgb,faceGroups[${i}].lidSkinColor,cover);`}}}}`)+`
- if(faceGroups[${i}].faceMaterialWeights.x>0.0&&semanticOwner==faceGroups[${i}].blushOwner){for(int i=0;i<2;i++){vec4 box=faceGroups[${i}].blushRegions[i];vec2 q=(sourceUV-box.xy)/(box.zw-box.xy)*2.0-1.0;float mask=max(0.0,1.0-dot(q,q));ink.rgb=mix(ink.rgb,faceGroups[${i}].blushColor,mask*mask*faceGroups[${i}].faceMaterialWeights.x*0.5);}}
- if(faceGroups[${i}].faceMaterialWeights.y>0.0&&semanticOwner==faceGroups[${i}].mouthOwner){float open=faceGroups[${i}].faceMaterialWeights.y*(2.0-faceGroups[${i}].faceMaterialWeights.y);vec2 q=(sourceUV-faceGroups[${i}].mouthRegion.xy)/(faceGroups[${i}].mouthRegion.zw-faceGroups[${i}].mouthRegion.xy);if(all(greaterThanEqual(q,vec2(0.0)))&&all(lessThanEqual(q,vec2(1.0)))){vec2 centered=(q-0.5)*vec2(1.0,1.0/max(open,0.001))+0.5;if(centered.y>=0.0&&centered.y<=1.0){vec4 lip=texture(mouthPaint${i},mix(faceGroups[${i}].mouthSampleRect.xy,faceGroups[${i}].mouthSampleRect.zw,centered));float edge=1.0-smoothstep(0.7,1.0,length(q*2.0-1.0));vec3 skin=texture(paint,sourceUV+faceGroups[${i}].mouthSkinOffset).rgb;ink.rgb=mix(ink.rgb,skin,edge*open);ink.rgb=mix(ink.rgb,lip.rgb,lip.a*open);}}}
+`:` if(faceGroups[${i}].lidWeight>0.0&&semanticOwner==faceGroups[${i}].lidOwner&&(${eyes.map((eye,j)=>(eye.actorPrefix??"")===(groups[i].actorPrefix??"")?"aperture(sourceUV,"+j+")":null).filter(Boolean).join("||")||"false"})){for(int i=0;i<2;i++){vec4 box=faceGroups[${i}].lidRegions[i];vec2 q=(sourceUV-box.xy)/(box.zw-box.xy);if(all(greaterThanEqual(q,vec2(0.0)))&&all(lessThanEqual(q,vec2(1.0)))){${group.materials.eyelidClose?.renderMode==='source-compression-v1'?`float closure=faceGroups[${i}].lidWeight;float scale=1.0-0.985*closure;float sampleY=0.18+(q.y-0.18)/scale;if(q.y>0.18){${materialIds?'auditPaintAdjusted=true;':''}if(sampleY<=1.0){vec2 lidUV=vec2(sourceUV.x,mix(box.y,box.w,sampleY));ink.rgb=sampleEyePaint(lidUV).rgb;}else{ink.rgb=faceGroups[${i}].lidSkinColor;}}`:`float cover=smoothstep(0.65,0.98,faceGroups[${i}].lidWeight)*smoothstep(0.18,0.38,q.y);${materialIds?'if(cover>0.0)auditPaintAdjusted=true;':''}ink.rgb=mix(ink.rgb,faceGroups[${i}].lidSkinColor,cover);`}}}}`)+`
+ if(faceGroups[${i}].faceMaterialWeights.x>0.0&&semanticOwner==faceGroups[${i}].blushOwner){for(int i=0;i<2;i++){vec4 box=faceGroups[${i}].blushRegions[i];vec2 q=(sourceUV-box.xy)/(box.zw-box.xy)*2.0-1.0;float mask=max(0.0,1.0-dot(q,q));${materialIds?'if(mask>0.0)auditPaintAdjusted=true;':''}ink.rgb=mix(ink.rgb,faceGroups[${i}].blushColor,mask*mask*faceGroups[${i}].faceMaterialWeights.x*0.5);}}
+ if(faceGroups[${i}].faceMaterialWeights.y>0.0&&semanticOwner==faceGroups[${i}].mouthOwner){float open=faceGroups[${i}].faceMaterialWeights.y*(2.0-faceGroups[${i}].faceMaterialWeights.y);vec2 q=(sourceUV-faceGroups[${i}].mouthRegion.xy)/(faceGroups[${i}].mouthRegion.zw-faceGroups[${i}].mouthRegion.xy);if(all(greaterThanEqual(q,vec2(0.0)))&&all(lessThanEqual(q,vec2(1.0)))){vec2 centered=(q-0.5)*vec2(1.0,1.0/max(open,0.001))+0.5;if(centered.y>=0.0&&centered.y<=1.0){vec4 lip=texture(mouthPaint${i},mix(faceGroups[${i}].mouthSampleRect.xy,faceGroups[${i}].mouthSampleRect.zw,centered));float edge=1.0-smoothstep(0.7,1.0,length(q*2.0-1.0));vec3 skin=texture(paint,sourceUV+faceGroups[${i}].mouthSkinOffset).rgb;${materialIds?'if(edge>0.0)auditPaintAdjusted=true;':''}ink.rgb=mix(ink.rgb,skin,edge*open);ink.rgb=mix(ink.rgb,lip.rgb,lip.a*open);}}}
 `).join('\n')}
  }
  // Prefer the source front at quantized silhouette ties; unsupplied sides stay unknown.
  gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
- color=(gl_FrontFacing?observed:backObserved)>0.5${obliqueContact&&!backUV?'||obliqueContactPaint':''}?ink:vec4(1.0,0.0,1.0,ink.a);
+ bool bound=(gl_FrontFacing?observed:backObserved)>0.5${obliqueContact&&!backUV?'||obliqueContactPaint':''};
+ color=bound?ink:vec4(1.0,0.0,1.0,ink.a);
+ ${materialIds?`if(!bound)materialState=1u;
+  else{
+   vec2 coverageMark=gl_FrontFacing?${materialMasks[0]?'texture(materialMask0,sourceUV).rg':'vec2(0.0)'}:${materialMasks[1]?'texture(materialMask1,backSourceUV).rg':'vec2(0.0)'};
+   // A label records the same registered footprint as its paint. More
+   // complex paths without a matching mask stay explicitly unassessed.
+   if(auditPaintAdjusted)coverageMark=vec2(0.0);
+   materialState=coverageMark.r>0.5/255.0?2u:coverageMark.g>=1.0-0.5/255.0?3u:0u;
+  }`:''}
  ${directional?`
  float amount=${obliqueContact?'obliqueContactPaint?0.0:':''}((gl_FrontFacing?observed:backObserved)>0.5?directionalFade:1.0)*directionalEligibility;
  if(amount>0.0&&all(greaterThanEqual(directionalUV,vec2(0.0)))&&all(lessThanEqual(directionalUV,vec2(1.0)))){
@@ -858,8 +878,10 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
   float viewWeight=mix(phase,smoothstep(0.12,0.88,phase),silhouetteWeight);
   vec4 atlasInk=mix(first,second,viewWeight);`:'vec4 atlasInk=mix(first,second,fract(directionalSample));'}
   ${materialBlendGLSL?.mixLayer??''}
+  ${materialIds&&!directional.matte?'if(amount*atlasInk.a>=1.0-0.5/255.0||(materialState==3u&&amount*atlasInk.a>0.5/255.0))materialState=0u;':''}
   ${directional.matte?`
   float baseCoverage=(1.0-amount)*color.a;
+  ${materialIds?'if(amount*atlasInk.a>0.5/255.0&&(materialState==3u||baseCoverage<=0.5/255.0))materialState=0u;':''}
   float opacity=baseCoverage+amount*atlasInk.a;
   if(opacity<=0.0)discard;
   color.rgb=(baseCoverage*color.rgb+amount*atlasInk.rgb)/opacity;
@@ -875,6 +897,7 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
   // Prevent bilinear filtering across the front/back atlas seam.
   float v=clamp(underpaintUV.y*0.5+halfStart,halfStart+inset,halfStart+0.5-inset);
   vec4 correction=texture(underpaintAtlas,vec2(underpaintUV.x,v));
+  ${materialIds?'if(correction.a*underpaintWeight>=1.0-0.5/255.0||(materialState==3u&&correction.a*underpaintWeight>0.5/255.0))materialState=0u;':''}
   color.rgb=mix(color.rgb,correction.rgb,correction.a*underpaintWeight);
  }`:''}
  ${occlusion?'if(occlusionMask && color.a<0.45)discard;':''}
@@ -888,6 +911,7 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
   const actionIndexBuffers=new Map(),occlusionBuffers=new Map();
   const directionalImages=[];
   let directionalTexture,backImage,backTexture,backSampler;
+  const materialMaskImages=[],materialMaskTextures=[],materialMaskSamplers=[];
   let flowImage,flowTexture,flowSampler;
   let cutoutImage,cutoutTexture,cutoutSampler,cutoutGainUniform;
   let underpaintImage,underpaintTexture,underpaintBuffer,sleeveBuffer;
@@ -1032,6 +1056,11 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size?.[0]??1,size?.[1]??1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
     return texture;
    };
+   for(let index=0;index<materialMaskImages.length;index++){
+    if(!materialMaskImages[index])continue;
+    materialMaskTextures[index]=uploadFaceTexture(materialMaskImages[index],materialMaskUnit+index);
+    materialMaskSamplers[index]=gl.getUniformLocation(program,'materialMask'+index);
+   }
    if(backImage){
     // Small donor patches cannot share an atlas-wide mip pyramid.
     backTexture=uploadFaceTexture(backImage,backTextureUnit,undefined,gl.NEAREST);
@@ -1086,13 +1115,38 @@ return loc;});
    measured('uniform-setup',phaseStart);
   }
   function disposeResources(){
-   if(disposed)return;disposed=true;ready=false;image.close();backImage?.close();directionalImages.forEach(({image})=>image.close());flowImage?.close();underpaintImage?.close();[...mouthImages,...lidImages].forEach(image=>image?.close());
+   if(disposed)return;disposed=true;ready=false;image.close();materialMaskImages.forEach(bitmap=>bitmap?.close());backImage?.close();directionalImages.forEach(({image})=>image.close());flowImage?.close();underpaintImage?.close();[...mouthImages,...lidImages].forEach(image=>image?.close());
    if(flowTexture&&!gl.isContextLost())gl.deleteTexture(flowTexture);
    cutoutImage?.close();
    if(cutoutTexture&&!gl.isContextLost())gl.deleteTexture(cutoutTexture);
-   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,backTexture,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
+   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,backTexture,...materialMaskTextures,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
   }
   try{
+   const maskCount=materialMasks.filter(Boolean).length;
+   if(maskCount){
+    const occupiedUnits=1+Number(separateBack)+mouthImages.filter(Boolean).length+lidImages.filter(Boolean).length+
+      Number(Boolean(directional))+Number(Boolean(flow))+Number(Boolean(cutoutMask))+Number(Boolean(underpaint))+Number(resolveBacking);
+    if(occupiedUnits+maskCount>gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)||
+       materialMaskUnit+materialMasks.findLastIndex(Boolean)>=gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS)){
+     throw Error('Material evidence exceeds available GPU texture units');
+    }
+   }
+   for(let index=0;index<materialMasks.length;index++){
+    const record=materialMasks[index];
+    if(!record)continue;
+    const response=await fetchResource(new URL(record.textureURL,baseURL));
+    if(!response.ok)throw Error('Material evidence HTTP '+response.status);
+    const blob=await response.blob();
+    const bytes=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+    const digest=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+    if(digest!==record.textureSha256)throw Error('Material evidence hash mismatch');
+    const bitmap=await createImageBitmap(blob,{premultiplyAlpha:'none',colorSpaceConversion:'none'});
+    const expected=index===1&&separateBack?scene.backTextureSize:[image.width,image.height];
+    if(bitmap.width!==expected[0]||bitmap.height!==expected[1]){
+     bitmap.close();throw Error('Material evidence must use the paint atlas dimensions');
+    }
+    materialMaskImages[index]=bitmap;
+   }
    if(separateBack){
     const fragmentTextures=2+mouthImages.filter(Boolean).length+lidImages.filter(Boolean).length+
      Number(Boolean(directional))+Number(Boolean(flow))+Number(Boolean(cutoutMask))+Number(Boolean(underpaint))+Number(resolveBacking);
@@ -1209,6 +1263,12 @@ return loc;});
    if(viewMorphs.length){
     const degrees=((yaw*180/Math.PI)%360+360)%360;
     for(const {index,visibility} of viewMorphs)morphWeights[index]=viewVisibility(visibility,degrees);
+   }
+   for(let index=0;index<materialMaskTextures.length;index++){
+    if(!materialMaskTextures[index])continue;
+    gl.activeTexture(gl.TEXTURE0+materialMaskUnit+index);
+    gl.bindTexture(gl.TEXTURE_2D,materialMaskTextures[index]);
+    gl.uniform1i(materialMaskSamplers[index],materialMaskUnit+index);
    }
    if(backTexture){
     gl.activeTexture(gl.TEXTURE0+backTextureUnit);gl.bindTexture(gl.TEXTURE_2D,backTexture);
@@ -1490,7 +1550,7 @@ return loc;});
    return {ready,disposed,frames,rebuilds,parallelShaderCompile,preparationSliceMaxMs:Math.max(0,...slices),internalAnimationLoop:false,vertices:count,gpuVertices:gpuVertexCount,indexedDrawing:true,triangles:triangles.length/3,joints:jointCount,expressions:expressionStatus};
   },dispose:disposeResources};
  }
- return {create,decodeSceneJSON,faceIdEncoding:'rgb24-le-plus-one'};
+ return {create,decodeSceneJSON,faceIdEncoding:'rgb24-le-plus-one',materialIdEncoding:'rgb20-face-plus-one-bit20-side-bit21-state'};
 });
 
 

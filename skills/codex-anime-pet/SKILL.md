@@ -226,10 +226,12 @@ Run `audit-appearance --project <directory> --revision <revision> --outfit <id> 
 to inspect disconnected visible pieces at several points in an action. Repeat `--yaw <degrees>`
 and `--time-ms <milliseconds>` for a specific artifact, or use `--samples <count>` for evenly
 spaced times at each angle. Review the captured PNGs and the local report. Recent builds can
-identify the triangles contributing to each piece. Older previews can still provide the color
-images. Exit code 0 means the sampled poses passed the detached-piece check, 2 means they
-need review or lack sufficient evidence, and 1 indicates an execution error. Check connected
-texture ghosts, anatomy, and timing in full playback as well.
+identify the triangles contributing to each piece and locate visible surfaces with missing
+paint, including areas connected to the body. For an affected owner, use the peak source
+time, facing direction and evidence image to choose the next material input. Builds
+without material provenance report which checks remain unassessed. Exit code 0 means
+both sampled checks passed, 2 calls for review, and 1 indicates an execution error.
+Inspect the motion, anatomy and timing in full playback.
 
 Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Use the existing Codex host; do not register pets or avatars, invoke cloud Pets lifecycle tools, or overwrite another host's identity.
 

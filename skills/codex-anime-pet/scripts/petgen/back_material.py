@@ -169,6 +169,9 @@ def bind_back_materials(hull, atlas, front_uv, materials):
         h, w = chart.shape[:2]
         back_atlas[y:y+h, :w] = chart
 
+    back_evidence = np.zeros_like(back_atlas)
+    back_evidence[..., 3] = 255
+    back_evidence[..., 1] = np.where(back_atlas[..., 3] > 0, 255, 0)
     back = front_uv.copy()
     observed = np.zeros(len(corners), dtype=bool)
     generated = np.zeros(len(corners), dtype=bool)
@@ -179,4 +182,4 @@ def bind_back_materials(hull, atlas, front_uv, materials):
         flags[bound] = True
     return atlas, front_uv, dict(back_face_uv=back, back_known_faces=observed,
                                    inferred_back_material_available=generated,
-                                   back_material_atlas=back_atlas), report
+                                   back_material_atlas=back_atlas, back_material_evidence=back_evidence), report
