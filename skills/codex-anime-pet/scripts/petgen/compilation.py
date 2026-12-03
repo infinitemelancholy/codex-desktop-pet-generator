@@ -621,7 +621,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         if raw_descriptor.get('motionOverrides'):
             override_report = compile_project_motion_overrides(root, project, raw_descriptor['motionOverrides'], rig,
                 character_id=source['characterId'], outfit_id=outfit_id, allowed_action_ids=is_motion_action,
-                model={**mesh, **rig})
+                model={**mesh, **rig}, descriptor=raw_descriptor)
             motions.update(override_report['actions'])
             for action_id in override_report['actions']:
                 unbound_by_action[action_id] = set()

@@ -645,6 +645,33 @@ camera analysis continue to use the original frames. If no detector box is
 found in the region, an estimate over the crop enters the observation
 as `full-frame-inferred` and requires explicit actor selection and review.
 
+### Wrist visibility for new observed motions
+
+New `analyze-motion` observations record
+`retargetDefaults.wristClearance: "from-character"` in the source JSON. Import
+that JSON as a motion reference and build with the usual actor selection,
+target `jointMap`, and sample mode. The compiler uses the target's two mapped
+shoulder–elbow–wrist chains, registered eyes, and opaque owned geometry.
+For each hand it samples the mapped palm, or the distal hand surface carried by
+a terminal wrist. The head depth test uses opaque, semantically owned face,
+head, and hair triangles from the target model.
+
+The adjustment applies to confidently observed outward raised hands. The
+solver keeps observed face contact and checks front and both nearby oblique
+views. The action's source identities, camera cuts, timings, and rest bone
+lengths remain fixed. If the required rig, face, or hand evidence is missing,
+the ordinary retargeted clip is retained and its motion-reference report
+records why `wristAutoBinding` was unavailable. Read that report for binding
+status and the number of changed source frames. Inspect the result in motion
+at the target size before recording visual acceptance.
+
+Older observation files retain their saved behavior. A motion override can
+request `wristClearance: "from-character"` explicitly for external or older
+observations. Use `wristClearance: false` to keep the ordinary retargeted result.
+An explicit binding object overrides the automatic default. Actions with
+authored face-relative hand targets or pose corrections keep their authored
+behavior unless the request explicitly selects automatic wrist clearance.
+
 For `petgen-rig-motion-clip-v1`, use `rigMotionOverrides` rows
 containing `actionId` and `motionReferenceId`. A fixed-rig clip declares its
 target rig arrays and dtypes, strictly increasing source times, complete world

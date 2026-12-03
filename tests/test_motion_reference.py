@@ -9,9 +9,29 @@ from petgen.motion_reference import (_apply_reference_translation, _compile_sour
                                      associate_tracks, compile_observed_motion)
 from petgen.hand_targets import apply_hand_targets, apply_pose_corrections
 from petgen.rig import rotation_between
+from petgen.wrist_clearance import _limit_gesture_offsets, _source_constraints
 
 
 class MotionReferenceTest(unittest.TestCase):
+    def test_wrist_clearance_selects_actor_indices_relative_to_each_source_segment(self):
+        frames = [dict(sourceFrameId=str(i)) for i in (48, 49, 50, 51)]
+        actor = dict(joints=[], actorTrackId="solo")
+        observations = [dict(index=i, sourceFrameId=str(i), observations=[actor],
+                             detectionState="detected") for i in (48, 49, 50, 51)]
+        spec = dict(arms=[], sourceEyes=["eye"], sourceSegments=[
+            dict(firstFrame=48, lastFrame=49, observationIndices=[0, 0]),
+            dict(firstFrame=50, lastFrame=51, actorTrackId="solo")])
+        _, _, cuts = _source_constraints(frames, observations, spec)
+        self.assertEqual(cuts.tolist(), [0, 0, 1, 1])
+
+    def test_additional_wrist_motion_respects_variable_source_clock_and_gesture_boundaries(self):
+        times = np.array([0., 12., 48., 91., 120., 134.])
+        offsets = np.array([[8, 1, 2], [35, 1, 9], [-33, 8, 3], [18, 3, 1], [9, 4, 3], [38, 5, 1]], float)
+        _limit_gesture_offsets(offsets, times, max_speed=80.)
+        np.testing.assert_equal(offsets[[0, -1]], 0.)
+        self.assertTrue(np.all(np.linalg.norm(np.diff(offsets, axis=0), axis=1) <= .08*np.diff(times) + 1e-9))
+        self.assertGreater(np.linalg.norm(offsets[2]), 0.)
+
     def test_painted_palm_keeps_its_width_and_follows_the_held_contact(self):
         names = ['root','head','shoulder','elbow','wrist','palm']
         rest = np.array([[0,0,0],[0,-1,0],[-2,0,0],[-3,2,0],[-4,4,0],[-4,5,0]], dtype=float)

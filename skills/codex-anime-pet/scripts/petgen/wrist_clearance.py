@@ -167,20 +167,23 @@ def _source_constraints(frames, observations, spec):
     """Find outward high wrists and preserve observed hand contact with the face."""
     arms = spec['arms']
     selected = {}
+    # An analyzed excerpt retains the original video's frame numbers.
+    positions = {row.get('index', i): i for i, row in enumerate(observations)}
     for segment_id, segment in enumerate(spec['sourceSegments']):
         if segment.get('mode') == 'hold-last':
             continue
-        for index in range(segment['firstFrame'], segment['lastFrame'] + 1):
-            observation = observations[index]
-            source_id = observation.get('sourceFrameId', index)
+        first, last = positions[segment['firstFrame']], positions[segment['lastFrame']]
+        for offset, observation in enumerate(observations[first:last + 1]):
+            source_id = observation.get('sourceFrameId', first + offset)
             if 'observationIndices' in segment:
-                actor = observation['observations'][segment['observationIndices'][index - segment['firstFrame']]]
+                actor = observation['observations'][segment['observationIndices'][offset]]
             else:
                 actor = next((row for row in observation['observations']
                               if row.get('actorTrackId') == segment['actorTrackId']), None)
             selected[source_id] = (segment_id, observation, actor)
     eligible = np.zeros((len(frames), len(arms)), bool)
-    protected = eligible.copy()
+    automatic = spec.get('automaticBinding', False)
+    protected = np.full_like(eligible, automatic)
     cuts = np.full(len(frames), -1)
     seen = set()
     for index, frame in enumerate(frames):
@@ -192,9 +195,12 @@ def _source_constraints(frames, observations, spec):
         cuts[index] = segment_id
         if observation['detectionState'] != 'detected':
             continue
-        if actor is None:
+        if actor is None or automatic and (actor.get('identityAmbiguous') or actor.get('inferenceKind') != 'detected-person'):
             continue
         joints = {joint['name']: joint for joint in actor['joints']}
+        if automatic:
+            joints = {name: joint for name, joint in joints.items()
+                      if 0 <= joint['x'] < observation['width'] and 0 <= joint['y'] < observation['height']}
         landmark_names = [arm['sourceShoulder'] for arm in arms] + spec['sourceEyes']
         if any(name not in joints or joints[name]['score'] < .5 for name in landmark_names):
             continue
@@ -211,6 +217,8 @@ def _source_constraints(frames, observations, spec):
             wrist = joints.get(arm['sourceWrist'])
             if wrist is None or wrist['score'] < .6:
                 continue
+            if automatic and joints.get(arm['sourceHandPrefix'] + '9', {}).get('score', 0.) < .6:
+                continue
             x, y = wrist['x'], wrist['y']
             hand = [wrist] + [joint for name, joint in joints.items()
                               if name.startswith(arm['sourceHandPrefix']) and joint['score'] >= .45]
@@ -219,6 +227,22 @@ def _source_constraints(frames, observations, spec):
             eligible[index, side] = (not protected[index, side] and (x - face[0]) * arm['outwardSign'] > .27 * width
                                      and y < shoulders[side, 1] - .25 * width and y < face[1] + .30 * width)
     return eligible, protected, cuts
+
+
+def _limit_gesture_offsets(offsets, times_ms, max_speed):
+    """Ease into and out of a continuous observed gesture on its source clock."""
+    offsets[0] = 0.
+    for i in range(1, len(offsets)):
+        previous = offsets[i-1]
+        step = max_speed * (times_ms[i] - times_ms[i-1]) / 1000.
+        remaining = max_speed * (times_ms[-1] - times_ms[i]) / 1000.
+        target = offsets[i]
+        # Keep enough time to return to the unadjusted pose by the last sample.
+        target *= min(1., remaining / max(np.linalg.norm(target), 1e-12))
+        start = previous * min(1., remaining / max(np.linalg.norm(previous), 1e-12))
+        available = max(0., step - np.linalg.norm(start - previous))
+        delta = target - start
+        offsets[i] = start + delta * min(1., available / max(np.linalg.norm(delta), 1e-12))
 
 
 def compile_source_pose_corrections(model, clip, observations, spec, *, head_depth_at=None):
@@ -256,7 +280,10 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
         raise ValueError('Additional wrist clearance views must be distinct and different from the front view')
     project_views = [_yaw_projector(yaw, spec['imageSize']) for yaw in yaw_degrees]
     if head_depth_at is None or project_views:
-        triangles = model['triangles'][np.isin(model['face_owners'], spec['headOwners'])]
+        head_faces = np.isin(model['face_owners'], spec['headOwners'])
+        if 'headFaceMask' in spec:
+            head_faces &= spec['headFaceMask']
+        triangles = model['triangles'][head_faces]
         if not triangles.size:
             raise ValueError('No frozen rig triangles match the supplied head owners')
         vertices, indices = np.unique(triangles, return_inverse=True)
@@ -322,10 +349,25 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
                 depths[index] = depth, oblique
 
     output = changes.copy()
-    boundaries = np.r_[0, np.flatnonzero(cuts[:-1] != cuts[1:]) + 1, len(frames)]
+    automatic = spec.get('automaticBinding', False)
+    breaks = cuts[:-1] != cuts[1:]
+    if automatic:
+        breaks |= np.array([bool(frame.get('interpolationBreakBefore')) for frame in frames[1:]], dtype=bool)
+    boundaries = np.r_[0, np.flatnonzero(breaks) + 1, len(frames)]
+    gesture_spans = []
     for start, end in zip(boundaries[:-1], boundaries[1:]):
-        output[start:end] = gaussian_filter1d(changes[start:end], 1.65, axis=0, mode='constant')
+        if not automatic:
+            output[start:end] = gaussian_filter1d(changes[start:end], 1.65, axis=0, mode='constant')
         for side in range(len(arms)):
+            if automatic:
+                # Smooth each observed gesture separately. Adjacent unselected poses
+                # and detection gaps must retain their original transforms.
+                mask = np.r_[False, eligible[start:end, side], False]
+                transitions = np.flatnonzero(mask[1:] != mask[:-1]) + start
+                for first, stop in transitions.reshape(-1, 2):
+                    gesture_spans.append((first, stop, side))
+                    output[first:stop, side] = gaussian_filter1d(changes[first:stop, side], 1.65,
+                                                                  axis=0, mode='constant')
             contact = protected[start:end, side]
             if contact.any():
                 distance = distance_transform_edt(~contact)
@@ -361,6 +403,12 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
         valid = np.flatnonzero(retained & (worst >= required))
         if len(valid):
             output[index, side] = candidates[valid[0]]
+
+    if gesture_spans:
+        times_ms = np.array([frame['timeMs'] for frame in frames], dtype=float)
+        for first, stop, side in gesture_spans:
+            # Bound only the additional displacement, independently of the source arm speed.
+            _limit_gesture_offsets(output[first:stop, side], times_ms[first:stop], 4. * lengths[side, 1])
 
     corrections = []
     for index in np.flatnonzero(output.any(axis=(1, 2))):

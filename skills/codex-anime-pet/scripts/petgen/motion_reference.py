@@ -497,6 +497,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     start = rows[0]["ptsMs"]
     duration = rows[-1]["ptsMs"] + rows[-1]["durationMs"] - start
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
+                retargetDefaults={"wristClearance": "from-character"},
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
                 sourceStartPtsMs=start,modelHashes=MODEL_HASHES,
                 **({"subjectRegion": list(subject_region)} if subject_region is not None else {}),
@@ -1061,7 +1062,7 @@ def _apply_reference_translation(clip, translations):
 
 
 def compile_project_motion_overrides(project_root,project_document,overrides,rig,*,
-                                     character_id,outfit_id,allowed_action_ids=None,model=None):
+                                     character_id,outfit_id,allowed_action_ids=None,model=None,descriptor=None):
     """Consume imported role=motion numeric observations for explicit actions.
 
     ``overrides`` is descriptor.motionOverrides. Each row requires actionId,
@@ -1179,16 +1180,30 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             from .hand_targets import apply_hand_targets
             apply_hand_targets(clip,rig,request['faceRelativeHands'])
         from .hand_targets import apply_pose_corrections
-        if 'wristClearance' in request:
+        wrist_report = None
+        authored_pose = any(field in request for field in ('faceRelativeHands', 'sourcePoseCorrections'))
+        defaults = document.get('retargetDefaults', {})
+        if not isinstance(defaults, dict):
+            raise ValueError('Observation retargetDefaults must be an object')
+        default_clearance = False if authored_pose else defaults.get('wristClearance', False)
+        binding = request.get('wristClearance', default_clearance)
+        if binding == 'from-character':
+            from .wrist_binding import derive_wrist_binding
+            binding, wrist_report = derive_wrist_binding(model, rig, mapping, descriptor)
+        elif binding is not False and not isinstance(binding, dict):
+            raise ValueError('wristClearance requires a binding, "from-character", or false')
+        if isinstance(binding, dict):
             from .wrist_clearance import compile_source_pose_corrections
-            if model is None or not isinstance(request['wristClearance'], dict):
+            if model is None:
                 raise ValueError('wristClearance needs a target model and a binding')
             segments = (request['sourceSegments'] if segmented else
-                        [dict(firstFrame=0, lastFrame=len(frames)-1, **(
+                        [dict(firstFrame=frames[0].get('index', 0),
+                              lastFrame=frames[-1].get('index', len(frames)-1), **(
                             {'actorTrackId': actor} if actor is not None else {'observationIndices': indices}))])
-            binding = dict(request['wristClearance'], sourceSegments=segments)
-            corrections, _ = compile_source_pose_corrections(model, clip, frames, binding)
+            corrections, audit = compile_source_pose_corrections(model, clip, frames, dict(binding, sourceSegments=segments))
             apply_pose_corrections(clip, rig, corrections)
+            if wrist_report is not None:
+                wrist_report.update(testedArms=audit['testedArms'], changedSourceFrames=len(corrections))
         if 'sourcePoseCorrections' in request:
             apply_pose_corrections(clip, rig, request['sourcePoseCorrections'])
         adjusted_frames = {frame['sourceFrameId']: np.asarray(frame['localPositionDeltas'], dtype=float)
@@ -1235,6 +1250,8 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 [] if 'rootTranslations' in request else ['camera-separated-root-motion']),
             referenceInputHashPassed=True,observedMotionCompiled=True,defaultBehaviorSubstitution=False,
             supportPassed=False,collisionPassed=False,fullActionPassed=False)
+        if wrist_report is not None:
+            reports[action]['wristAutoBinding'] = wrist_report
         wrist_reach = audit_observed_wrist_reach(clip, rig, mapping, model)
         if wrist_reach is not None:
             reports[action]['wristReachPreflight'] = wrist_reach
