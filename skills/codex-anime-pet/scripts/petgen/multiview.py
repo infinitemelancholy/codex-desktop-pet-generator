@@ -12,7 +12,7 @@ from .surfaces import _frontmost_triangle_depth, build_visual_hull
 from .windows_paths import native, read_text, resolve
 
 
-def _visible_source_samples(projected_triangles, image, points):
+def _visible_source_samples(projected_triangles, image, points, labels, owners):
     shape = points.shape[:-1]
     xy = points[..., :2].reshape(-1, 2)
     pixel = np.floor(xy + .5).astype(np.intp)
@@ -21,6 +21,26 @@ def _visible_source_samples(projected_triangles, image, points):
               & (pixel[:, 1] >= 0) & (pixel[:, 1] < height))
     rgba = np.zeros((len(pixel), 4), np.uint8)
     rgba[inside] = image[pixel[inside, 1], pixel[inside, 0]]
+    expected = np.broadcast_to(owners[:, None], shape).ravel()
+    owned = expected > 0
+    if owned.any():
+        owned_xy = xy[owned]
+        lower = np.floor(owned_xy).astype(np.intp)
+        fraction = owned_xy - lower
+        taps = np.array([[0, 0], [1, 0], [0, 1], [1, 1]])
+        uv = lower[:, None, :] + taps
+        x, y = uv.transpose(2, 0, 1)
+        within = (x >= 0) & (x < width) & (y >= 0) & (y < height)
+        x, y = x.clip(0, width - 1), y.clip(0, height - 1)
+        colors = image[y, x]
+        compatible = within & (labels[y, x] == expected[owned, None])
+        weights = np.prod(np.where(taps, fraction[:, None, :], 1 - fraction[:, None, :]), axis=2)
+        alpha = weights * colors[..., 3] * compatible
+        coverage = alpha.sum(axis=1)
+        rgb = np.zeros((len(owned_xy), 3), dtype=float)
+        np.divide((colors[..., :3] * alpha[..., None]).sum(axis=1), coverage[:, None],
+                  out=rgb, where=coverage[:, None] > 0)
+        rgba[owned] = np.rint(np.column_stack((rgb, coverage))).astype(np.uint8)
     candidates = np.flatnonzero(rgba[:, 3] > 0)
     depth = _frontmost_triangle_depth(projected_triangles, xy[candidates])
     visible = np.zeros(len(pixel), bool)
@@ -38,6 +58,7 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
 
     corners = hull['positions'][hull['triangles']]
     normals = hull['face_normals'][missing]
+    owners = hull['face_owners'][missing]
     probes = np.array([[.9, .05, .05], [.05, .9, .05], [.05, .05, .9],
                        [.45, .45, .1], [.45, .1, .45], [.1, .45, .45]])
     support = np.zeros(len(missing), bool)
@@ -50,10 +71,12 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
         projected = (corners - camera['center']) @ basis.T
         projected[..., :2] = projected[..., :2] * camera['pixelsPerUnit'] + camera['principalPoint']
         image = view['rgba']
-        _, visible = _visible_source_samples(projected, image, probes @ projected[missing[face_ids]])
+        labels = view['owner_mask']
+        _, visible = _visible_source_samples(projected, image, probes @ projected[missing[face_ids]],
+                                             labels, owners[face_ids])
         supported = face_ids[visible.any(axis=1)]
         support[supported] = True
-        projected_views.append((image, projected, facing, supported))
+        projected_views.append((image, labels, projected, facing, supported))
     candidates = np.flatnonzero(support)
     if not candidates.size:
         return atlas, uv, recovered, {}, 0
@@ -72,20 +95,26 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
     tiles = np.empty((len(candidates), len(grid), 4), np.uint8)
     tiles[:] = [255, 0, 255, 255]
     best_facing = np.zeros(tiles.shape[:2])
+    best_alpha = np.zeros(tiles.shape[:2], dtype=np.uint8)
     source_indices = np.full(tiles.shape[:2], -1, np.intp)
-    for index, (image, projected, facing, supported) in enumerate(projected_views):
+    for index, (image, labels, projected, facing, supported) in enumerate(projected_views):
         rows = np.searchsorted(candidates, supported)
         for start in range(0, len(rows), 256):
             batch = slice(start, start + 256)
             selected = rows[batch]
             face_ids = supported[batch]
             points = grid @ projected[missing[face_ids]]
-            rgba, visible = _visible_source_samples(projected, image, points)
-            wins = visible & (facing[face_ids, None] > best_facing[selected])
+            rgba, visible = _visible_source_samples(projected, image, points, labels, owners[face_ids])
+            alpha = rgba[..., 3]
+            better_facing = facing[face_ids, None] > best_facing[selected]
+            known_owner = owners[face_ids, None] > 0
+            wins = visible & np.where(known_owner, (alpha > best_alpha[selected])
+                                      | ((alpha == best_alpha[selected]) & better_facing), better_facing)
             tile_ids, sample_ids = np.nonzero(wins)
             destinations = (selected[tile_ids], sample_ids)
             tiles[destinations] = rgba[wins]
             best_facing[destinations] = facing[face_ids[tile_ids]]
+            best_alpha[destinations] = alpha[wins]
             source_indices[destinations] = index
 
     useful = (source_indices >= 0).any(axis=1)
@@ -138,11 +167,27 @@ def _extend_neighbor_charts(hull, uv, partial, limit):
     order = np.lexsort((edges[:, 1], edges[:, 0]))
     shared = np.all(edges[order[1:]] == edges[order[:-1]], axis=1)
     left, right = order[:-1][shared] // 3, order[1:][shared] // 3
+    owners = hull['face_owners']
     lengths = np.linalg.norm(centers[left] - centers[right], axis=1)
-    graph = csr_matrix((lengths, (left, right)), shape=(len(triangles), len(triangles)))
-    distances, _, sources = dijkstra(graph, directed=False, indices=np.flatnonzero(known),
-                                     min_only=True, return_predecessors=True, limit=limit)
-    extended = ~known & ~partial & np.isfinite(distances)
+    remaining = ~known & ~partial
+    if np.any(remaining & (owners == 0)):
+        # Continue the legacy nearby material on unresolved geometry. The
+        # inferred texture adds no positive semantic ownership.
+        graph = csr_matrix((lengths, (left, right)), shape=(len(triangles), len(triangles)))
+        distances, _, sources = dijkstra(graph, directed=False, indices=np.flatnonzero(known),
+                                         min_only=True, return_predecessors=True, limit=limit)
+        extended = remaining & (owners == 0) & np.isfinite(distances)
+    else:
+        sources = np.full(len(triangles), -1, dtype=np.intp)
+    if np.any(remaining & (owners > 0)) and np.any(known & (owners > 0)):
+        same_owner = (owners[left] > 0) & (owners[left] == owners[right])
+        graph = csr_matrix((lengths[same_owner], (left[same_owner], right[same_owner])),
+                           shape=(len(triangles), len(triangles)))
+        distances, _, matching_sources = dijkstra(graph, directed=False, indices=np.flatnonzero(known & (owners > 0)),
+                                                  min_only=True, return_predecessors=True, limit=limit)
+        matched = remaining & (owners > 0) & np.isfinite(distances)
+        sources[matched] = matching_sources[matched]
+        extended |= matched
     donors = sources[extended]
     # Sample the closest point on the donor's perimeter. The inferred UV
     # stays inside that observed triangle, including on its shared edge.
@@ -238,6 +283,8 @@ def build_registered_views(root, project, specification, front_source):
     atlas, uv, recovered, patch_samples, extended_texels = _bake_partial_charts(hull, views, atlas, uv, extension)
     extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
     owners = hull['face_owners'].copy()
+    confirmed = owners > 0
+    direct = hull['known_faces']
     mesh = dict(positions=positions, triangles=np.arange(len(positions), dtype=np.int32).reshape(-1, 3),
                 uv=uv.reshape(-1, 2), source_uv=positions[:, :2].copy(),
                 vertex_owners=hull['face_corner_owners'].reshape(-1), face_owners=owners,
@@ -246,13 +293,21 @@ def build_registered_views(root, project, specification, front_source):
                 face_source_index=hull['face_source_index'], texture=front['rgba'].copy(),
                 material_atlas=atlas.copy(),
                 binding_positions=(hull['positions']-np.asarray(camera['center']))*scale + [*camera['principalPoint'], 0.],
-                binding_vertex_owners=hull['vertex_owners'], binding_triangles=hull['triangles'],
+                binding_vertex_owners=hull['binding_vertex_owners'], binding_triangles=hull['triangles'],
                 shared_grid_ids=hull['triangles'].reshape(-1))
     report = dict(geometryKind='inferred-orthographic-silhouette-hull',
                   frontSourceIndex=next(index for index, view in enumerate(views) if view['view']=='front'),
                   camerasMeasured=False, sharedRestPoseEstablished=False,
                   views=provenance, unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
                   partialMaterialFaces=int(recovered.sum()), partialMaterialSourceTexels=patch_samples,
+                  sourceOwnership=dict(
+                      confirmedFaces=int(confirmed.sum()),
+                      canonicalOriginalFaces=int(hull['canonical_material_faces'].sum()),
+                      alternateDonorFaces=int((confirmed & direct
+                                               & (hull['face_source_index'] != hull['original_face_source_index'])).sum()),
+                      partialDonorFaces=int((confirmed & recovered).sum()),
+                      extendedDonorFaces=int((confirmed & extended).sum()),
+                      noMatchingDonorFaces=int((confirmed & ~direct & ~recovered & ~extended).sum())),
                   chartExtensionDistance=extension, extendedChartFaces=int(extended.sum()),
                   extendedPartialTexels=extended_texels,
                   originalHullVertices=len(hull['positions']), sourceSamplesRescaled=False,

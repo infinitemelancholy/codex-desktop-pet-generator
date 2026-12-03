@@ -52,6 +52,53 @@ def _frontmost_triangle_depth(triangles, queries):
     return depth
 
 
+
+def _owned_chart_footprints(triangles, valid):
+    """Check every source texel with a nonzero bilinear contribution."""
+    low = np.floor(triangles.min(axis=1)).astype(int)
+    high = np.ceil(triangles.max(axis=1)).astype(int) + 1
+    x0, y0 = low.T
+    x1, y1 = high.T
+    integral = np.pad(valid.cumsum(0, dtype=np.int32).cumsum(1, dtype=np.int32), ((1, 0), (1, 0)))
+    matched = integral[y1, x1] - integral[y1, x0] - integral[y0, x1] + integral[y0, x0]
+    accepted = matched == (x1 - x0) * (y1 - y0)
+    unresolved = np.flatnonzero(~accepted)
+    for start in range(0, len(unresolved), 4096):
+        faces = unresolved[start:start + 4096]
+        size = high[faces] - low[faces]
+        count = size.prod(axis=1)
+        ids = np.repeat(np.arange(len(faces)), count)
+        local = np.arange(len(ids)) - np.repeat(np.cumsum(count) - count, count)
+        pixels = low[faces[ids]] + np.column_stack((local % size[ids, 0], local // size[ids, 0]))
+        outside = ~valid[pixels[:, 1], pixels[:, 0]]
+        ids, pixels = ids[outside], pixels[outside]
+        # Rectangle bounds already test the x/y separating axes. Test the
+        # three remaining axes perpendicular to the triangle edges.
+        points = triangles[faces]
+        edges = np.roll(points, -1, axis=1) - points
+        axes = np.stack((-edges[:, :, 1], edges[:, :, 0]), axis=2)
+        spans = np.einsum('fvi,fai->fav', points, axes)
+        center = np.einsum('ni,nai->na', pixels, axes[ids])
+        radius = np.abs(axes[ids]).sum(axis=2)
+        overlap = ((center + radius > spans[ids].min(axis=2) + 1e-10)
+                   & (center - radius < spans[ids].max(axis=2) - 1e-10)).all(axis=1)
+        accepted[faces] = True
+        accepted[faces[ids[overlap]]] = False
+    return accepted
+
+
+def _unambiguous_vertex_owners(count, triangles, corner_owners):
+    """Keep conflicts unassigned at shared geometry vertices."""
+    pairs = np.column_stack((triangles.ravel(), corner_owners.ravel()))
+    pairs = np.unique(pairs[pairs[:, 1] > 0], axis=0)
+    ids, first, counts = np.unique(pairs[:, 0], return_index=True, return_counts=True)
+    owners = np.zeros(count, np.int32)
+    conflicts = np.zeros(count, bool)
+    agrees = counts == 1
+    owners[ids[agrees]] = pairs[first[agrees], 1]
+    conflicts[ids[~agrees]] = True
+    return owners, conflicts
+
 def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alpha_threshold=0):
     """Return numeric mesh arrays compatible with mesh.fingerprint/save formats.
 
@@ -60,7 +107,8 @@ def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alph
     At least three named front/side/back views are required (view field).
     face_uv/source_uv are per-corner F x 3 x 2 because charts can differ at a
     shared geometric vertex. Unknown material faces use source index -1.
-    Semantic owner0 can also occur on known material; the axes are independent.
+    Unlabeled source pixels may paint an unresolved face. A positive semantic owner
+    requires a chart with the same owner and nontransparent source support.
     Textures are texture_0, texture_1, ...; face_rgba is exact nearest source
     samples, with no resampling blend. Generated/observed provenance remains
     in the source registry, addressed here by source_ids.
@@ -75,6 +123,7 @@ def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alph
         raise ValueError('Increasing finite 2x3 bounds and three integer resolutions >=4 required')
     if not {'front', 'side', 'back'}.issubset({view['view'] for view in views}):
         raise ValueError('Registered front, side and back views required')
+    front_index = next(index for index, view in enumerate(views) if view['view'] == 'front')
     registered, source_ids = [], set()
     for view in views:
         image = np.asarray(view['rgba'])
@@ -144,66 +193,131 @@ def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alph
     rgba = np.zeros((count, 3, 4), np.uint8)
     best_facing = np.full(count, -np.inf)
     best_coverage = np.full(count, -1, np.int8)
+    semantic_facing = np.full(count, -np.inf)
+    semantic_corners = np.zeros_like(corner_owners)
+    front_evidence = np.zeros(count, bool)
+    evidence = []
     for index, view in enumerate(registered):
         basis, scale = view['basis'], view['scale']
         height, width = view['owner'].shape
-        projected = (corners-view['center']) @ basis.T
-        pixel_uv = projected[:, :, :2]*scale+view['principal']
-        xy = np.floor(pixel_uv+.5).astype(int)
-        inside = ((xy[:, :, 0] >= 0)&(xy[:, :, 0] < width)
-                  &(xy[:, :, 1] >= 0)&(xy[:, :, 1] < height)).all(axis=1)
-        safe = xy.copy(); safe[:, :, 0] = np.clip(safe[:, :, 0], 0, width-1)
-        safe[:, :, 1] = np.clip(safe[:, :, 1], 0, height-1)
-        face_owners = view['owner'][safe[:, :, 1], safe[:, :, 0]]
-        sampled = view['image'][safe[:, :, 1], safe[:, :, 0]]
+        projected = (corners - view['center']) @ basis.T
+        pixel_uv = projected[:, :, :2] * scale + view['principal']
+        xy = np.floor(pixel_uv + .5).astype(int)
+        inside = ((xy[:, :, 0] >= 0) & (xy[:, :, 0] < width)
+                  & (xy[:, :, 1] >= 0) & (xy[:, :, 1] < height)).all(axis=1)
         facing = normals @ basis[2]
-        # Semantic uncertainty is independent of supplied source paint. A
-        # source-visible face remains textured across owner0/part boundaries.
-        can_improve = (best_coverage < 3) | (facing > best_facing)
-        eligible = (inside & (facing > 1e-6) & can_improve
-                    & (sampled[:, :, 3] > 0).all(axis=1))
-        # Every triangle can occlude, including those that cannot sample paint.
+        candidates = np.flatnonzero(inside & (facing > 1e-6))
+        pixels = xy[candidates]
+        sampled = view['image'][pixels[:, :, 1], pixels[:, :, 0]]
+        supported = (sampled[:, :, 3] > 0).all(axis=1)
+        candidates = candidates[supported]
+        # Every triangle can occlude, including ones without paint or labels.
         camera_triangles = np.concatenate((pixel_uv, projected[:, :, 2:]), axis=2)
-        centroid = camera_triangles[eligible].mean(axis=1)
-        depth = _frontmost_triangle_depth(camera_triangles, centroid[:, :2])
-        eligible[eligible] = np.isfinite(depth) & (centroid[:, 2] >= depth - 1e-6)
-        candidate_ids = np.flatnonzero(eligible)
-        # The centroid can see a chart whose edges project onto foreground
-        # paint. Prefer a view with more visible interior samples, then use
-        # facing to break ties. Insets avoid hits exactly on shared edges.
-        corners_in_view = camera_triangles[candidate_ids]
-        insets = .7 * corners_in_view + .3 * corners_in_view.mean(axis=1, keepdims=True)
+        centroids = camera_triangles[candidates].mean(axis=1)
+        depth = _frontmost_triangle_depth(camera_triangles, centroids[:, :2])
+        visible = np.isfinite(depth) & (centroids[:, 2] >= depth - 1e-6)
+        candidate_ids = candidates[visible]
+        centroids = centroids[visible]
+        # Insets keep depth and semantic witnesses off shared triangle edges.
+        insets = .7 * camera_triangles[candidate_ids] + .3 * centroids[:, None, :]
         depth = _frontmost_triangle_depth(camera_triangles, insets[:, :, :2].reshape(-1, 2)).reshape(-1, 3)
         visible = np.isfinite(depth) & (insets[:, :, 2] >= depth - 1e-6)
         coverage = visible.sum(axis=1)
-        previous_coverage = best_coverage[candidate_ids]
-        wins = ((coverage > previous_coverage)
-                | ((coverage == previous_coverage) & (facing[candidate_ids] > best_facing[candidate_ids])))
+        witness_uv = np.concatenate((centroids[:, None, :2], insets[:, :, :2]), axis=1)
+        witnesses = np.floor(witness_uv + .5).astype(int)
+        labels = view['owner'][witnesses[:, :, 1], witnesses[:, :, 0]]
+        covered = view['image'][witnesses[:, :, 1], witnesses[:, :, 0], 3] > 0
+        positive = (labels[:, 0] > 0) & (labels == labels[:, :1]).all(axis=1) & covered.all(axis=1) & (coverage == 3)
+        # The registered front is the character's canonical source. Its
+        # positive evidence wins only on the surfaces it actually sees.
+        front = index == front_index
+        semantic_wins = positive & (front | (~front_evidence[candidate_ids]
+                                              & (facing[candidate_ids] > semantic_facing[candidate_ids])))
+        selected = candidate_ids[semantic_wins]
+        owners[selected] = labels[semantic_wins, 0]
+        semantic_facing[selected] = facing[selected]
+        semantic_pixels = xy[selected]
+        semantic_corners[selected] = view['owner'][semantic_pixels[:, :, 1], semantic_pixels[:, :, 0]]
+        front_evidence[selected] = front
+        evidence.append((candidate_ids, coverage, facing[candidate_ids], pixel_uv[candidate_ids],
+                         np.where(positive, labels[:, 0], 0),
+                         np.where(covered[:, 0] & (coverage == 3), labels[:, 0], 0)))
+        # Keep the previous material ranking as the explicit fallback for a
+        # surface that has no confirmed positive semantic owner.
+        wins = ((coverage > best_coverage[candidate_ids])
+                | ((coverage == best_coverage[candidate_ids]) & (facing[candidate_ids] > best_facing[candidate_ids])))
         selected = candidate_ids[wins]
-        selected_owners = face_owners[selected]
-        best_coverage[selected] = coverage[wins]
         source_index[selected] = index
-        corner_owners[selected] = selected_owners
-        owners[selected] = np.where((selected_owners == selected_owners[:, :1]).all(axis=1),
-                                    selected_owners[:, 0], 0)
-        uv[selected] = pixel_uv[selected]
-        normalized_uv[selected] = (pixel_uv[selected]+.5)/[width, height]
-        rgba[selected] = sampled[selected]
+        best_coverage[selected] = coverage[wins]
         best_facing[selected] = facing[selected]
-    vertex_owners = np.zeros(len(vertices), np.int32)
-    semantic_conflicts = np.zeros(len(vertices), bool)
-    # Keep uncertainty at shared boundaries rather than let one chart's label
-    # silently win. Material sources remain fixed per face-corner above.
-    semantic_pairs = np.c_[triangles.ravel(), corner_owners.ravel()]
-    semantic_pairs = np.unique(semantic_pairs[semantic_pairs[:, 1] > 0], axis=0)
-    vertex_ids, first, label_counts = np.unique(semantic_pairs[:, 0], return_index=True, return_counts=True)
-    unambiguous = label_counts == 1
-    vertex_owners[vertex_ids[unambiguous]] = semantic_pairs[first[unambiguous], 1]
-    semantic_conflicts[vertex_ids[~unambiguous]] = True
+        pixels = xy[selected]
+        corner_owners[selected] = view['owner'][pixels[:, :, 1], pixels[:, :, 0]]
+        uv[selected] = pixel_uv[selected]
+        normalized_uv[selected] = (pixel_uv[selected] + .5) / [width, height]
+        rgba[selected] = view['image'][pixels[:, :, 1], pixels[:, :, 0]]
+    original_sources = source_index.copy()
+    binding_corner_owners = corner_owners.copy()
+    original_owner = np.where((corner_owners == corner_owners[:, :1]).all(axis=1), corner_owners[:, 0], 0)
+    retain_semantics = (~front_evidence) & (original_owner > 0)
+    owners[retain_semantics] = original_owner[retain_semantics]
+    locked = owners > 0
+    # The canonical original chart is itself the visible artwork for this
+    # face. Keep its original boundary texels, including source antialiasing.
+    canonical_chart = front_evidence & (original_sources == front_index)
+    direct_chart = canonical_chart.copy()
+    for index, (candidate_ids, _, _, _, _, visible_centers) in enumerate(evidence):
+        original = original_sources[candidate_ids] == index
+        centered = (visible_centers > 0) & (visible_centers == owners[candidate_ids])
+        direct_chart[candidate_ids[original & centered]] = True
+    # Retain the observed seam from the original source when the complete
+    # visibility witness and its center agree with the face owner. A new
+    # donor still needs an entirely same-owner footprint.
+    reselect = locked & ~direct_chart
+    source_index[reselect] = -1
+    best_coverage[reselect] = -1
+    best_facing[reselect] = -np.inf
+    uv[reselect] = normalized_uv[reselect] = np.nan
+    rgba[reselect] = 0
+    # A face's color donor uses a single interior owner. Rig vertices retain
+    # their individually sampled labels where a real source boundary cuts it.
+    resolved_corners = locked & ~retain_semantics
+    corner_owners[resolved_corners] = semantic_corners[resolved_corners]
+    for index, (view, entry) in enumerate(zip(registered, evidence)):
+        candidate_ids, coverage, facing, pixel_uv, witnessed, _ = entry
+        height, width = view['owner'].shape
+        low = np.floor(pixel_uv.min(axis=1)).astype(int)
+        high = np.ceil(pixel_uv.max(axis=1)).astype(int)
+        labels = owners[candidate_ids]
+        inside = (low >= 0).all(axis=1) & (high < [width, height]).all(axis=1) & reselect[candidate_ids]
+        matches_witness = (witnessed > 0) & (witnessed == labels)
+        eligible = np.zeros(len(candidate_ids), bool)
+        for owner in np.unique(labels[inside & (labels > 0)]):
+            rows = np.flatnonzero(inside & (labels == owner))
+            valid = (view['owner'] == owner) & (view['image'][:, :, 3] > 0)
+            eligible[rows] = _owned_chart_footprints(pixel_uv[rows], valid)
+        if index == front_index:
+            eligible |= reselect[candidate_ids] & matches_witness
+        wins = eligible & ((coverage > best_coverage[candidate_ids])
+                           | ((coverage == best_coverage[candidate_ids]) & (facing > best_facing[candidate_ids])))
+        selected = candidate_ids[wins]
+        best_coverage[selected] = coverage[wins]
+        best_facing[selected] = facing[wins]
+        source_index[selected] = index
+        uv[selected] = pixel_uv[wins]
+        normalized_uv[selected] = (pixel_uv[wins] + .5) / [width, height]
+        pixels = np.floor(pixel_uv[wins] + .5).astype(int)
+        rgba[selected] = view['image'][pixels[:, :, 1], pixels[:, :, 0]]
+    vertex_owners, semantic_conflicts = _unambiguous_vertex_owners(len(vertices), triangles, corner_owners)
+    # A source-paint decision supplies no new rig fitting evidence. Preserve
+    # the established shared-vertex binding map independently of its donor.
+    binding_owners, _ = _unambiguous_vertex_owners(len(vertices), triangles, binding_corner_owners)
     result = dict(positions=vertices, triangles=triangles, face_owners=owners,
                   face_corner_owners=corner_owners, vertex_owners=vertex_owners,
+                  binding_vertex_owners=binding_owners,
                   vertex_semantic_conflicts=semantic_conflicts,
                   known_faces=source_index >= 0, face_source_index=source_index,
+                  original_face_source_index=original_sources,
+                  canonical_material_faces=canonical_chart,
                   source_ids=np.asarray([view['sourceId'] for view in views]),
                   source_projection_parity=np.asarray([view['parity']for view in registered],np.int32),
                   source_uv=uv, uv=normalized_uv, face_normals=normals,

@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/codex-anime-pet/scripts"))
-from petgen.surfaces import _frontmost_triangle_depth
-from petgen.multiview import _extend_neighbor_charts
+from petgen.surfaces import _frontmost_triangle_depth, _owned_chart_footprints
+from petgen.multiview import _extend_neighbor_charts, _visible_source_samples
 from petgen.surface_depth import bake_surface_depth
 
 
@@ -43,7 +43,7 @@ class ProjectedTriangleDepthTest(unittest.TestCase):
         positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
                               [0, 0, .01], [1, 0, .01], [0, 1, .01]])
         hull = dict(positions=positions, triangles=np.array([[0, 1, 2], [1, 3, 2], [4, 5, 6]]),
-                    known_faces=np.array([True, False, False]))
+                    known_faces=np.array([True, False, False]), face_owners=np.array([1, 1, 1]))
         uv = np.full((3, 3, 2), -1.)
         uv[0] = positions[:3, :2]
         partial = np.zeros(3, bool)
@@ -51,6 +51,30 @@ class ProjectedTriangleDepthTest(unittest.TestCase):
         np.testing.assert_array_equal(_extend_neighbor_charts(hull, uv, partial, 1.), [False, True, False])
         np.testing.assert_allclose(uv[1], [[1, 0], [.5, .5], [0, 1]])
         np.testing.assert_array_equal(uv[2], np.full((3, 2), -1.))
+        hull['face_owners'][1] = 2
+        self.assertFalse(_extend_neighbor_charts(hull, uv, partial, 1.).any())
+        hull['face_owners'][1] = 0
+        np.testing.assert_array_equal(_extend_neighbor_charts(hull, uv, partial, 1.), [False, True, False])
+        self.assertEqual(hull['face_owners'][1], 0)
+
+    def test_partial_chart_blends_coverage_without_mixing_owner_colors(self):
+        triangles = np.array([[[0., 0., 1.], [2., 0., 1.], [0., 2., 1.]]])
+        image = np.array([[[30, 60, 90, 255], [255, 5, 5, 255]],
+                          [[30, 60, 90, 255], [255, 5, 5, 255]]], dtype=np.uint8)
+        owners = np.array([[1, 2], [1, 2]])
+        points = np.array([[[.75, .2, 1.], [.75, .2, -1.]], [[.75, .2, 1.], [.75, .2, -1.]]])
+        rgba, visible = _visible_source_samples(triangles, image, points, owners, np.array([1, 0]))
+        np.testing.assert_array_equal(rgba[0, 0], [30, 60, 90, 64])
+        np.testing.assert_array_equal(rgba[1, 0], [255, 5, 5, 255])
+        np.testing.assert_array_equal(visible, [[True, False], [True, False]])
+
+    def test_chart_rejects_mismatched_bilinear_texels_inside_its_support(self):
+        triangles = np.array([[[1.1, 1.1], [4.4, 1.1], [1.1, 4.4]]])
+        valid = np.ones((6, 6), bool)
+        valid[4, 4] = False
+        self.assertTrue(_owned_chart_footprints(triangles, valid)[0])
+        valid[2, 3] = False
+        self.assertFalse(_owned_chart_footprints(triangles, valid)[0])
 
 
 if __name__ == "__main__":
