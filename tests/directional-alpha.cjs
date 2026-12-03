@@ -53,6 +53,7 @@ async function inspectDirectionalPaint() {
     fetchResource:url => new Response(url.pathname==='/base.png'?base:atlas),
   });
   const gl = canvas.getContext('webgl2');
+  const samples = {};
   function read(packet, x, y) {
     if (!renderer.render(packet) || gl.getError()) throw Error('WebGL fixture did not draw');
     const offset = (y*32+x)*4;
@@ -60,14 +61,14 @@ async function inspectDirectionalPaint() {
   }
   const translation = (x,y) => [1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,0,1];
   try {
-    const samples = {
+    Object.assign(samples, {
       registered:read({yaw:0},15,17),
       inBetween:read({yaw:-Math.PI/4},15,17),
       blink:read({yaw:0,expression:{blink:1}},15,17),
       gaze:read({yaw:0,expression:{eyeYaw:1}},15,17),
       raised:read({yaw:0,jointMatrices:[translation(0,0),translation(1,-2),translation(3,-2)]},15,17),
       occluded:read({yaw:0},15,4),
-    };
+    });
     const extension = gl.getExtension('WEBGL_lose_context');
     function event(name) { return new Promise(resolve=>canvas.addEventListener(name,resolve,{once:true})); }
     const lost = event('webglcontextlost');
@@ -78,8 +79,28 @@ async function inspectDirectionalPaint() {
     extension.restoreContext();
     await restored;
     samples.restored=read({yaw:0,jointMatrices:[translation(0,0),translation(1,2),translation(3,2)]},15,17);
-    return samples;
   } finally { renderer.dispose(); }
+
+  const silhouetteRow = [40,120,200,255, 40,120,200,255, 0,0,0,0, 0,0,0,0];
+  const closingAtlas = await png(4, 4, [silhouetteRow,silhouetteRow,Array(16).fill(0),Array(16).fill(0)].flat());
+  const zeroFlow = await png(2, 2, Array.from({length:4}, () => [128,128,128,128]).flat());
+  const {eyelidBand, gazeBand, raisedArmBand, surfaceDepthRadius, surfaceDepthBands, ...directionalPaint} = scene.directionalPaint;
+  const silhouetteRenderer = await PetModelRenderer.create(canvas, {
+    ...scene,
+    directionalPaint:{...directionalPaint,sampleCount:4},
+    directionalFlow:{textureURL:'flow.png'},
+  }, {
+    baseURL:'https://fixture.invalid/',
+    fetchResource:url => new Response({'/base.png':base, '/atlas.png':closingAtlas, '/flow.png':zeroFlow}[url.pathname]),
+  });
+  try {
+    for (const degrees of [0, 63, 72, 81, 180]) {
+      if (!silhouetteRenderer.render({yaw:-degrees*Math.PI/180}) || gl.getError()) throw Error('Flow fixture did not draw');
+      const offset = (17*32+15)*4;
+      samples['silhouette'+degrees] = Array.from(silhouetteRenderer.readPixels().slice(offset,offset+4));
+    }
+  } finally { silhouetteRenderer.dispose(); }
+  return samples;
 }
 const report = payload => fetch('/', {method:'POST',body:JSON.stringify(payload)});
 inspectDirectionalPaint().then(result=>report({result}), error=>report({error:error.stack}));
@@ -116,6 +137,8 @@ test('directional color filters premultiplied paint and preserves auxiliary byte
     const expected = {
       registered:[63,79,95,165], inBetween:[75,91,107,165], blink:[40,180,120,165],
       gaze:[220,40,220,165], raised:[71,108,129,165], occluded:[0,0,0,0], restored:[63,79,95,165],
+      silhouette0:[40,120,200,255], silhouette63:[40,120,200,36], silhouette72:[40,120,200,8],
+      silhouette81:[0,0,0,0], silhouette180:[0,0,0,0],
     };
     for (const [name, rgba] of Object.entries(expected)) {
       assert(result[name].every((value, i) => Math.abs(value - rgba[i]) <= 2), `${name}: ${result[name]} expected ${rgba}`);

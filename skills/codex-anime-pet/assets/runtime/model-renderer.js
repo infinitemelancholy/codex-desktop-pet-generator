@@ -830,7 +830,13 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
   if(cut*amount>${cutoutMask.threshold.toExponential(12)})discard;`:''}
   vec4 first=filterDirectionalTile(lower,firstUV,footX,footY);
   vec4 second=filterDirectionalTile(upper,secondUV,footX,footY);
-  vec4 atlasInk=mix(first,second,fract(directionalSample));
+  ${flow&&directional.matte?`
+  // Favor the nearer registered view where the warped silhouettes disagree.
+  // Blend the premultiplied paint and its coverage with the same weight.
+  float coverageDifference=abs(first.a-second.a)/max(1.0/255.0,max(first.a,second.a));
+  float silhouetteWeight=smoothstep(0.25,0.75,coverageDifference);
+  float viewWeight=mix(phase,smoothstep(0.12,0.88,phase),silhouetteWeight);
+  vec4 atlasInk=mix(first,second,viewWeight);`:'vec4 atlasInk=mix(first,second,fract(directionalSample));'}
   ${materialBlendGLSL?.mixLayer??''}
   ${directional.matte?`
   float baseCoverage=(1.0-amount)*color.a;
