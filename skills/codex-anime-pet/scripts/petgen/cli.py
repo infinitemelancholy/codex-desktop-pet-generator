@@ -97,6 +97,7 @@ def parser():
                 clock = command.add_mutually_exclusive_group()
                 clock.add_argument('--samples', type=int, default=9, help='Sample count per angle across the action')
                 clock.add_argument('--time-ms', type=float, action='append', help='Exact action time in milliseconds, repeatable')
+                clock.add_argument('--source-exposures', action='store_true', help='Audit every frozen source exposure at explicit --yaw angles')
                 command.add_argument('--output', type=Path, help='New local directory for captured frames and report')
                 command.add_argument('--browser', type=Path, help='Chrome or Edge executable')
             if name == 'check':
@@ -211,6 +212,10 @@ def dispatch(args):
         from .compilation import check_build
         return check_build(args.project, revision=args.revision)
     if args.command == 'audit-appearance':
+        if args.source_exposures:
+            from .stream_audit import audit_source_exposures
+            return audit_source_exposures(args.project, args.revision, outfit=args.outfit, action_id=args.action,
+                                          output=args.output, yaw_degrees=args.yaw, browser=args.browser)
         from .render_audit import audit_appearance
         return audit_appearance(args.project, args.revision, outfit=args.outfit, action_id=args.action,
                                 output=args.output, yaw_degrees=args.yaw, samples=args.samples,

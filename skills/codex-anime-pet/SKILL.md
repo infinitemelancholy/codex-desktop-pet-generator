@@ -232,6 +232,10 @@ time, facing direction and evidence image to choose the next material input. Bui
 without material provenance report which checks remain unassessed. Exit code 0 means
 both sampled checks passed, 2 calls for review, and 1 indicates an execution error.
 Inspect the motion, anatomy and timing in full playback.
+For a transient defect in an uploaded dance, add `--source-exposures` with one
+or more explicit `--yaw` angles. This checks every frozen source exposure at
+those angles, including holds and the terminal key. The local report records
+the source clock, observed totals and a limited set of linked image witnesses.
 
 Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Use the existing Codex host; do not register pets or avatars, invoke cloud Pets lifecycle tools, or overwrite another host's identity.
 

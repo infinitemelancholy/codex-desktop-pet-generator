@@ -67,6 +67,8 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 
 新版多视角模型会随图集保存每处颜色的来源。`audit-appearance` 可据此定位连在身体上的缺色，并列出影响最大的部件、正反面、角度和原片时刻。合法画进角色的品红色可以正常通过。旧模型缺少来源记录时，报告会标出无法判定的项目。
 
+只在快速动作中闪现一帧的碎片，可以用 `--source-exposures` 检查。例如 `python $pet audit-appearance --project "<项目目录>" --revision "<构建版本>" --action "<动作 ID>" --source-exposures --yaw 0 --yaw 45` 会核对正面和 45° 的全部源曝光。报告保留每个方向的计数和异常图。相邻曝光间的插值姿势仍要在连续播放中检查。
+
 ## 可选模型与开发入口
 
 - **图像分层**　`python skills/codex-anime-pet/scripts/setup_models.py --sam2` 安装 SAM 2。用角色图和语义描述生成部件蒙版，查看结果后可以按区域修正。[分层指南](skills/codex-anime-pet/references/segmentation.md)
