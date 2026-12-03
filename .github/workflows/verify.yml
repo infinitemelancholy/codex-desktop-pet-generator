@@ -36,7 +36,7 @@ jobs:
       - name: Run Python checks
         run: python -m pytest tests -q
       - name: Run player checks
-        run: node --test tests/*.cjs
+        run: node --test --test-concurrency=1 tests/*.cjs
       - name: Build and render the public sample
         shell: pwsh
         run: python examples/quickstart/run.py --output "$env:RUNNER_TEMP/pet-sample"
