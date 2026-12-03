@@ -33,6 +33,8 @@ def _state(row, hip, shoulder):
         return 'unmeasured', inference
     if row.get('identityAmbiguous') or inference != 'detected-person' or row['detectionState'] != 'detected':
         return 'unmeasured', 'unverified-subject'
+    if row.get('sourceTorsoDirectionSupport') is not None:
+        return 'supported', 'cross-model-source-torso-direction'
     if any(result['parent'] == hip and result['child'] == shoulder
            for result in row.get('directionResiduals', ())):
         return 'observed', 'direct-torso-direction'
@@ -75,6 +77,8 @@ def summarize_torso_direction(clip, source_frames, rig, joint_map, *, aim_childr
         if (not intervals or discontinuity or intervals[-1]['state'] != state
                 or intervals[-1]['reason'] != reason):
             intervals.append(dict(state=state, reason=reason, first=point, frameCount=0))
+            if state == 'supported':
+                intervals[-1]['supportAnchorFrameIds'] = row['sourceTorsoDirectionSupport']['anchorFrameIds']
             if 'heldFromSourceFrameId' in row:
                 intervals[-1]['heldFromSourceFrameId'] = row['heldFromSourceFrameId']
         intervals[-1]['last'] = point

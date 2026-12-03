@@ -181,8 +181,9 @@ window.previewReady=(async()=>{
   'low-confidence':'Low-confidence landmarks',
   'unverified-subject':'Subject could not be verified',
   'no-torso-direction':'No observed torso direction',
+  'cross-model-source-torso-direction':'Detector agreement between standard source anchors',
  };
- const torsoStates={observed:'Observed',bridged:'Bridged',unmeasured:'Unmeasured'};
+ const torsoStates={observed:'Observed',supported:'Supported',bridged:'Bridged',unmeasured:'Unmeasured'};
  const unavailableTorso={
   'no-continuous-source':'The action has no continuous source exposures.',
   'no-explicit-torso-direction':'The action has no explicit torso direction mapping.',
@@ -198,16 +199,16 @@ window.previewReady=(async()=>{
    torsoSummary.textContent='Not assessable. '+(unavailableTorso[coverage?.reason]??'This build has no recorded torso coverage.');
    return;
   }
-  const {observed,bridged,unmeasured}=coverage.counts;
-  torsoSummary.textContent=`${observed} observed · ${bridged} bridged · ${unmeasured} unmeasured across ${coverage.frameCount} source exposures.`;
+  const {observed,supported=0,bridged,unmeasured}=coverage.counts;
+  torsoSummary.textContent=`${observed} observed${supported?' · '+supported+' supported':''} · ${bridged} bridged · ${unmeasured} unmeasured across ${coverage.frameCount} source exposures.`;
   const fragment=document.createDocumentFragment();
-  for(const {state,reason,first,last,heldFromSourceFrameId} of coverage.intervals){
+  for(const {state,reason,first,last,heldFromSourceFrameId,supportAnchorFrameIds=[]} of coverage.intervals){
    const item=document.createElement('li'),jump=document.createElement('button');
    const span=(lo,hi)=>lo===hi?String(lo):`${lo}–${hi}`;
    const why=torsoReasons[reason];
    jump.type='button';
    jump.textContent=`${torsoStates[state]}${why?' · '+why:''} · ${first.index===last.index?'Frame':'Frames'} ${span(first.index,last.index)} · Source ${span(formatMs.format(first.sourcePtsMs),formatMs.format(last.sourcePtsMs))} ms · Action ${span(formatMs.format(first.actionTimeMs),formatMs.format(last.actionTimeMs))} ms`;
-   jump.title=[...new Set([first.sourceFrameId,last.sourceFrameId,heldFromSourceFrameId&&'Borrowed '+heldFromSourceFrameId].filter(Boolean))].join('\n');
+   jump.title=[...new Set([first.sourceFrameId,last.sourceFrameId,...supportAnchorFrameIds.map(id=>'Support anchor '+id),heldFromSourceFrameId&&'Borrowed '+heldFromSourceFrameId].filter(Boolean))].join('\n');
    jump.addEventListener('click',()=>{
     pause();once=false;liveMotion=null;elapsedMs=first.actionTimeMs;draw();refreshDetails();
    });

@@ -133,6 +133,14 @@ class PoseDepth:
 
         landmarks, world = result.pose_landmarks[0], result.pose_world_landmarks[0]
         height, width = image.shape[:2]
+        from .torso_pair_2d import COORDINATES as TORSO_COORDINATES, LANDMARKS, SCHEMA as TORSO_SCHEMA
+        if all(name in joints for name in LANDMARKS) and .28 <= min(joints[name]['score'] for name in LANDMARKS) < .45:
+            torso = [landmarks[BODY_LANDMARKS[name]] for name in LANDMARKS]
+            screen_confidence = [_confidence(point) for point in torso]
+            if min(screen_confidence) >= .65 and all(math.isfinite(point.x) and math.isfinite(point.y) for point in torso):
+                evidence['torsoPair2DProposal'] = dict(schema=TORSO_SCHEMA, coordinateSpace=TORSO_COORDINATES,
+                    modelSha256=MODEL_SHA256, landmarkOrder=list(LANDMARKS), scores=screen_confidence,
+                    xy=[[float(point.x)*width, float(point.y)*height] for point in torso])
         matches = {}
         for name, row in joints.items():
             index = BODY_LANDMARKS[name]

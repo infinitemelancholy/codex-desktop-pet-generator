@@ -519,11 +519,15 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     depth_summary = dict(mode=pose_depth, available=depth is not None,
                          matchedFrames=sum(any("worldDepthEvidence" in actor for actor in row["observations"])
                                            for row in rows))
+    torso_review = {}
     if depth is not None:
         depth_summary["estimator"] = depth.provenance
+        from .torso_pair_2d import collect_torso_pair_support
+        _, torso_review = collect_torso_pair_support(rows)
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
                 retargetDefaults={"wristClearance": "from-character", "planarRoot": PLANAR_ROOT_MODE},
                 poseDepth=depth_summary, armSideReview=arm_sides,
+                **({"sourceTorsoDirectionReview": torso_review} if torso_review else {}),
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
                 sourceStartPtsMs=start,modelHashes=MODEL_HASHES,
                 **({"subjectRegion": list(subject_region)} if subject_region is not None else {}),
@@ -558,7 +562,9 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
                 sourceStartPtsMs=observation["sourceStartPtsMs"], sourceDurationMs=observation["sourceDurationMs"],
                 detectedFrames=sum(row["detectionState"] == "detected" for row in rows), poseDepth=observation["poseDepth"],
                 armSideReviewFrames=observation["armSideReview"]["candidateFrames"],
-                actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}))
+                actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}),
+                **({"sourceTorsoDirectionReview": observation["sourceTorsoDirectionReview"]}
+                   if "sourceTorsoDirectionReview" in observation else {}))
 
 
 def _maximum_bone_length_error(positions, parents, offsets):
@@ -570,7 +576,7 @@ def _maximum_bone_length_error(positions, parents, offsets):
 
 def retarget_observation_to_rig(observation,rig,joint_map,*,score_threshold=.45,
                                 previous_local_rotations=None,root_translation=(0.,0.,0.),
-                                aim_children=None,aim_spans=None):
+                                aim_children=None,aim_spans=None,torso_pair_support=None):
     """Fit observed planar directions to a real branching fixed-length rig.
 
     joint_map explicitly maps target names to one source landmark name or a
@@ -609,6 +615,7 @@ def retarget_observation_to_rig(observation,rig,joint_map,*,score_threshold=.45,
     local=np.broadcast_to(np.eye(3),(len(names),3,3)).copy() if previous_local_rotations is None else np.asarray(previous_local_rotations,float).copy()
     positions,world=forward_kinematics(rig,local,root_translation=root_translation)
     fitted=[];residuals=[];span_residuals=[]
+    used_torso_support = False
     for parent,name in enumerate(names):
         source_parent=mapped.get(name)
         pairs=[]
@@ -616,9 +623,15 @@ def retarget_observation_to_rig(observation,rig,joint_map,*,score_threshold=.45,
             if aim_children and name in aim_children and names[child] != aim_children[name]:
                 continue
             source_child=mapped.get(names[child])
-            if not source_parent or not source_child or not source_parent['usable'] or not source_child['usable']:continue
+            if not source_parent or not source_child:continue
+            pair_support = (torso_pair_support is not None and aim_children and aim_children.get(name)==names[child]
+                and set(source_parent['sourceNames'])=={'left_hip','right_hip'}
+                and set(source_child['sourceNames'])=={'left_shoulder','right_shoulder'})
+            if not pair_support and (not source_parent['usable'] or not source_child['usable']):continue
             direction=source_child['point']-source_parent['point'];rest=offsets[child,:2]
             if min(np.linalg.norm(direction),np.linalg.norm(rest))<1e-8:continue
+            if pair_support:
+                used_torso_support = True
             pairs.append((rest/np.linalg.norm(rest),direction/np.linalg.norm(direction),
                           min(source_parent['score'],source_child['score']),names[child]))
         span_angle = None
@@ -662,6 +675,7 @@ def retarget_observation_to_rig(observation,rig,joint_map,*,score_threshold=.45,
                 root_translation=np.asarray(root_translation,float),
                 evidence=dict(method='observed-planar-directions-branch-constrained-fk',jointObservations=uncertainty,
                     fittedParentRotations=fitted,directionResiduals=residuals,maximumBoneLengthError=bone_error,
+                    **({'sourceTorsoDirectionSupport':torso_pair_support} if used_torso_support else {}),
                     **({'spanResiduals': span_residuals} if aim_spans else {}),
                     fallback='previous-local-rotation' if previous_local_rotations is not None else 'rest-local-rotation',
                     depthState='unobservable',palmFacingState='unobservable',rootMotionState='not-transferred-without-camera-ground-solution',
@@ -906,6 +920,10 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
     if sample_mode not in ('hold', 'source-continuous'):
         raise ValueError('Observed motion sampleMode must be hold or source-continuous')
     continuous = sample_mode == 'source-continuous'
+    torso_support = {}
+    if continuous and score_threshold == .45 and any(row.get('poseDepth', {}).get('torsoPair2DProposal') for row in frames):
+        from .torso_pair_2d import collect_torso_pair_support
+        torso_support, _ = collect_torso_pair_support(frames)
     wrist_chains = observed_wrist_bindings(rig, joint_map)
     previous=None;output=[];evidence=[];samples=[]
     breaks = {}
@@ -935,7 +953,8 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         if continuous and (explicit_break or actor_changed):
             previous = None
         solved=retarget_observation_to_rig(observation,rig,joint_map,score_threshold=score_threshold,
-                                           previous_local_rotations=previous,aim_children=aim_children,aim_spans=aim_spans)
+                                           previous_local_rotations=previous,aim_children=aim_children,aim_spans=aim_spans,
+                                           torso_pair_support=torso_support.get(index))
         previous=solved['local_rotations']
         previous_track = track
         samples.append(solved)
