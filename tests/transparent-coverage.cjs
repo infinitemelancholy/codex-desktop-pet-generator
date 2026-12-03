@@ -100,6 +100,7 @@ async function verifyRegisteredSurfaceAlpha() {
     '/direction.png':await makePaint(2*w,(x,y)=>{
       const texel=material(x,y);
       if(within(x,y,32,42,44,54)||within(x,y,68,68,85,73)||within(x,y,95,41,104,54))texel[3]=0;
+      if(within(x,y,32,55,44,61))texel[3]=96;
       return texel;
     }),
     '/cutout.png':await makePaint(2*w,(x,y)=>[within(x,y,72,78,80,84)?255:0,0,0,255]),
@@ -115,6 +116,14 @@ async function verifyRegisteredSurfaceAlpha() {
   const poses={
     rest:{packet:{},points:{repair:[36,45]}},
     rigid:{packet:{rootMatrix:translation(4,3)},points:{repair:[40,48]}},
+    belowHalfTexel:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(.25,0),translation(0,0)]},
+      points:{repair:[39,48]}},
+    diagonalInsideFootprint:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(.4,.4),translation(0,0)]},
+      points:{repair:[39,48]}},
+    depthOnly:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(0,0).map((v,i)=>i===14?.75:v),translation(0,0)]},
+      points:{repair:[39,48]}},
+    aboveHalfTexel:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(.75,0),translation(0,0)]},
+      points:{repair:[39,48],projectedCoverage:[39,57]}},
     skinned:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(4,3),translation(-4,3)]},points:{
       repair:[40,48],strapOpening:[71,52],lace:[71,64],missingLace:[71,73],
       legGap:[57,68],explicitCutout:[71,83],weakMaterial:[96,48],opaqueBoot:[72,77],
@@ -195,7 +204,7 @@ test('WebGL transparency and registered surface alpha',
           assert.equal(pose.alphaMatches,true);
           assert.equal(pose.rejectionMatches,true);
         }
-        for(const pose of ['rest','rigid']){
+        for(const pose of ['rest','rigid','belowHalfTexel','diagonalInsideFootprint','depthOnly']){
           const [paint,id,witness,depth]=result[pose].repair;
           assert.deepEqual(paint,transparent);
           assert.deepEqual(id,transparent);
@@ -203,6 +212,12 @@ test('WebGL transparency and registered surface alpha',
           assert.equal(depth[3],164);
         }
       }
+      assert.deepEqual(registered.aboveHalfTexel.repair,[[42,129,160,255],[1,0,0,255],transparent,transparent]);
+      assert.deepEqual(projected.aboveHalfTexel.repair.slice(0,3),[transparent,transparent,[1,0,0,164]]);
+      assert.equal(projected.aboveHalfTexel.repair[3][3],164);
+      assert.deepEqual(registered.aboveHalfTexel.projectedCoverage,projected.aboveHalfTexel.projectedCoverage);
+      assert.equal(registered.aboveHalfTexel.projectedCoverage[0][3],96);
+
       const [paint,id,witness,depth]=registered.skinned.repair;
       assert.deepEqual(projected.skinned.repair.slice(0,3),[transparent,transparent,[1,0,0,164]]);
       assert.equal(projected.skinned.repair[3][3],164);

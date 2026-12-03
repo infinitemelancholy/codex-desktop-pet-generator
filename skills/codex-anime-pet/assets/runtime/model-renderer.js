@@ -682,7 +682,7 @@ vec2 cutoutAt(int view,vec2 uv){
  return texture(cutoutAtlas,(origin+clamp(pixel,vec2(.5),size-.5))/vec2(textureSize(cutoutAtlas,0))).rg;
 }`:''}
 uniform float directionalFade,directionalSample;
-${registeredSurfaceAlpha?"uniform vec4 directionalBounds;":""}
+${registeredSurfaceAlpha?"uniform vec4 directionalBounds;uniform vec2 directionalBasis;":""}
 in vec2 directionalUV;
 ${registeredSurfaceAlpha?"in vec3 surfaceMotion;":""}
 ${raisedBand?'in float raisedSide;uniform vec2 raisedWeights;':''}
@@ -910,7 +910,11 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
    // A partial-alpha rescue can write depth and hide a fully drawn face.
    // Replace only projected coverage from an opaque, registered part of
    // the moving surface. The directional sample can still contribute paint.
-   if(alpha<color.a&&color.a>=254.5/255.0&&texels>=1.0){
+   // A half-texel shift can expose otherwise completely rejected coverage.
+   // Require a full texel before overriding any existing view coverage.
+   vec2 projectedMotion=abs(vec2(dot(directionalBasis,surfaceMotion.xz),surfaceMotion.y)*scale);
+   bool movedEnough=texels>=1.0||(max(projectedMotion.x,projectedMotion.y)>=0.5&&alpha<=0.0);
+   if(alpha<color.a&&color.a>=254.5/255.0&&movedEnough){
     vec3 surface=(1.0-amount*atlasInk.a)*color.rgb+amount*atlasInk.rgb;
     premultiplied=color.a*surface;
     alpha=color.a;
