@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageSequence
 
+from .planar_root import MODE as PLANAR_ROOT_MODE, apply_planar_root, background_pair
 from .rig_motion import audit_observed_wrist_reach, observed_wrist_anchors, observed_wrist_bindings
 from .windows_paths import native, open_path, resolve
 
@@ -499,12 +500,14 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
             if depth is not None:
                 row["poseDepth"] = depth.attach(frame.rgb, round(frame.pts_ms), row["observations"],
                                                 shot_id=frame.shot_id)
+            boxes = [person["bbox"] for person in observation["observations"]]
             if previous is not None and previous.shot_id == frame.shot_id:
-                row["camera"] = estimate_camera_motion(previous.rgb,frame.rgb,previous_boxes)
+                row["camera"] = estimate_camera_motion(previous.rgb, frame.rgb, previous_boxes)
+                row["stationaryBackground"] = background_pair(previous.rgb, frame.rgb, previous_boxes + boxes)
             else:
                 row["camera"] = dict(reliable=False,reason="shot-start",matrix=None)
             row["support"] = dict(state="unresolved",contactPassed=False)
-            previous_boxes = [person["bbox"] for person in observation["observations"]]
+            previous_boxes = boxes
             rows.append(row)
             previous = frame
     associated = associate_tracks(rows)
@@ -519,7 +522,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     if depth is not None:
         depth_summary["estimator"] = depth.provenance
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
-                retargetDefaults={"wristClearance": "from-character"},
+                retargetDefaults={"wristClearance": "from-character", "planarRoot": PLANAR_ROOT_MODE},
                 poseDepth=depth_summary, armSideReview=arm_sides,
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
                 sourceStartPtsMs=start,modelHashes=MODEL_HASHES,
@@ -1297,6 +1300,11 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 attempted=dict(poseFrames=attempted['poseFrames'], appliedArmSegments=attempted['appliedArmSegments']),
                 poseFrames=sum(count > 0 for count in accepted), appliedArmSegments=sum(accepted),
                 estimatedWorldArmDepth=any(accepted), continuity=continuity)
+        planar_root = request.get('planarRoot', False if authored_pose else defaults.get('planarRoot', False))
+        if planar_root is not False and planar_root != PLANAR_ROOT_MODE:
+            raise ValueError(f'planarRoot must be false or {PLANAR_ROOT_MODE}')
+        if 'rootTranslations' not in request and planar_root == PLANAR_ROOT_MODE:
+            apply_planar_root(clip, frames, actors_used, rig, mapping)
         if wrist_report is not None:
             wrist_report.update(wrist_counts)
         adjusted_frames = {frame['sourceFrameId']: np.asarray(frame['localPositionDeltas'], dtype=float)
@@ -1333,6 +1341,7 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
         selection = dict(actorTrackId=actor, observationIndices=indices) if not segmented else {}
         if segments is not None:
             selection['sourceSegments'] = segments
+        root_transferred = 'rootTranslations' in request or bool(clip.get('planarRoot', {}).get('movedFrames'))
         reports[action]=dict(actionId=action,observationReferenceId=reference_id,observationSha256=reference['sha256'],
             torsoDirectionCoverage=clip['torsoDirectionCoverage'],
             targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash,
@@ -1343,15 +1352,17 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             jointObservationStateCounts=counts,uncertainJoints=uncertain,derivedJoints=derived,
             maximumBoneLengthError=max(row['maximumBoneLengthError'] for row in clip['observationEvidence']),
             depthState=('inferred-forward-weak-perspective' if any(row.get('projectedJoints') for row in clip['observationEvidence'])
-                        else 'unobservable'),palmFacingState='unobservable',rootMotionTransferred='rootTranslations' in request,
+                        else 'unobservable'),palmFacingState='unobservable',rootMotionTransferred=root_transferred,
             registeredRootFrameCount=len(request.get('rootTranslations', [])),
             correctedPoseFrameCount=sum('correctedJointNames' in row for row in clip['observationEvidence']),
             unobservableChannels=['depth','palm-facing','ground-contact'] + (
-                [] if 'rootTranslations' in request else ['camera-separated-root-motion']),
+                [] if root_transferred else ['camera-separated-root-motion']),
             referenceInputHashPassed=True,observedMotionCompiled=True,defaultBehaviorSubstitution=False,
             supportPassed=False,collisionPassed=False,fullActionPassed=False)
         if wrist_report is not None:
             reports[action]['wristAutoBinding'] = wrist_report
+        if 'planarRoot' in clip:
+            reports[action]['planarRoot'] = clip['planarRoot']
         if 'worldArmDepth' in clip:
             reports[action]['worldArmDepth'] = clip['worldArmDepth']
             if clip['worldArmDepth']['estimatedWorldArmDepth']:

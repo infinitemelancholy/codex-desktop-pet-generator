@@ -2,6 +2,9 @@
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import binary_fill_holes
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 
 from .project import sha256
 from .surfaces import _frontmost_triangle_depth, _owned_chart_footprints
@@ -111,6 +114,8 @@ def load_back_materials(root, records, entries, spec_root, front_source, exterio
                 raise ValueError('Back material targetFrontLayer must lie within its visible front owner parts')
             material.update(front_layer=target, front_camera=front_view['camera'],
                             front_owners=front_view['owner_mask'])
+            material['allow_swatch_reuse'] = (material_kind == 'generated' and source.get('review') == 'passed'
+                                             and origin in ('generated', 'derived'))
             material['provenance']['targetFrontLayer'] = {
                 key: layer[key] for key in ('referenceId', 'sourceSha256', 'maskSha256', 'label')
             }
@@ -137,6 +142,92 @@ def _visible_front_layer(corners, normals, candidates, mask, camera):
     depth = _frontmost_triangle_depth(projected, samples[..., :2].reshape(-1, 2))
     visible = (samples[..., 2] >= depth.reshape(samples.shape[:2]) - 1e-6).all(axis=1)
     return candidates[visible]
+
+
+def _connected_to_registered_lining(triangles, candidates, seeds):
+    faces = np.flatnonzero(candidates | seeds)
+    edges = np.sort(triangles[faces][:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
+    _, edge_ids, counts = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(edge_ids.ravel(), kind='stable')
+    shared = (np.cumsum(counts) - counts)[counts == 2]
+    left, right = order[shared] // 3, order[shared + 1] // 3
+    adjacency = csr_matrix((np.ones(len(shared)), (left, right)), shape=(len(faces), len(faces)))
+    _, components = connected_components(adjacency, directed=False)
+    matched = np.isin(components, components[seeds[faces]])
+    return faces[matched & candidates[faces]]
+
+
+def _swatch_views(basis):
+    for axis in (0, 1):
+        for angle in (15, -15, 30, -30, 45, -45):
+            radians = np.deg2rad(angle)
+            sine, cosine = np.sin(radians), np.cos(radians)
+            camera = basis.copy()
+            camera[axis] = cosine * basis[axis] + sine * basis[2]
+            camera[2] = cosine * basis[2] - sine * basis[axis]
+            yield camera
+
+
+def _reuse_registered_swatch(triangles, corners, normals, owners, material, owner, seeds, occupied):
+    valid = material['labels'] == owner
+    paint = material['paint'][valid]
+    # Allow one code value of near-opaque raster variation. Preserve RGBA and
+    # leave perforated or patterned swatches at the registered projection.
+    alpha = paint[:, 3]
+    if (alpha.min() < 253 or np.ptp(alpha) > 1
+            or np.ptp(paint[:, :3], axis=0).max() > 32
+            or np.any(binary_fill_holes(valid) & ~valid)):
+        return None
+    y, x = np.nonzero(valid)
+    origin = np.array([x.min(), y.min()])
+    low, high = origin + 1, np.array([x.max(), y.max()]) - 1
+    if (high <= low).any():
+        return None
+    lo, hi = material['bounds']
+    bounded = ((corners >= lo) & (corners <= hi)).all(axis=(1, 2))
+    scoped = np.flatnonzero(bounded & (owners == owner))
+    unknown = scoped[~occupied[scoped]]
+    if not len(unknown):
+        return None
+    mask = material['front_layer'] & (material['front_owners'] == owner)
+    witnessed = _visible_front_layer(corners, normals, unknown, mask, material['front_camera'])
+    if not len(witnessed):
+        return None
+    candidates = np.zeros(len(corners), dtype=bool)
+    candidates[witnessed] = True
+    face_ids = _connected_to_registered_lining(triangles, candidates, seeds)
+    if not len(face_ids):
+        return None
+
+    center = material['center']
+    scope_corners = corners[scoped] - center
+    bounds_corners = np.stack(np.meshgrid(*zip(lo, hi)), axis=-1).reshape(-1, 3) - center
+    local_faces = np.searchsorted(scoped, face_ids)
+    probes = np.array([[1/3, 1/3, 1/3], [.8, .1, .1], [.1, .8, .1], [.1, .1, .8],
+                       [.49, .49, .02], [.02, .49, .49], [.49, .02, .49]])
+    scores = np.zeros(len(face_ids))
+    uv = np.zeros((len(face_ids), 3, 2))
+    for basis in _swatch_views(material['basis']):
+        projected_bounds = (bounds_corners @ basis.T)[:, :2]
+        scale = min(material['scale'], ((high - low) / np.ptp(projected_bounds, axis=0)).min())
+        principal = (low + high - (projected_bounds.min(axis=0) + projected_bounds.max(axis=0)) * scale) / 2
+        projected = scope_corners @ basis.T
+        projected[..., :2] = projected[..., :2] * scale + principal
+        targets = projected[local_faces]
+        facing = -normals[face_ids] @ basis[2]
+        in_chart = ((targets[..., :2] >= low) & (targets[..., :2] <= high)).all(axis=(1, 2))
+        search = np.flatnonzero(in_chart & (facing > np.maximum(.16, scores)))
+        search = search[_owned_chart_footprints(targets[search, :, :2], valid)]
+        if not len(search):
+            continue
+        samples = probes @ targets[search]
+        depth = _frontmost_triangle_depth(projected, samples[..., :2].reshape(-1, 2))
+        visible = (samples[..., 2] >= depth.reshape(samples.shape[:2]) - 1e-6).all(axis=1)
+        confirmed = search[visible]
+        uv[confirmed] = targets[confirmed, :, :2] - origin
+        scores[confirmed] = facing[confirmed]
+    matched = scores > 0
+    return face_ids[matched], uv[matched]
 
 
 def bind_back_materials(hull, atlas, front_uv, materials):
@@ -234,6 +325,36 @@ def bind_back_materials(hull, atlas, front_uv, materials):
         back[bound] = pixels[bound] / back_size
         flags = observed if report[source]['materialKind'] == 'observed' else generated
         flags[bound] = True
+    if any(material.get('allow_swatch_reuse') for material in materials):
+        occupied = assigned >= 0
+        proposed = np.full(len(corners), -1, dtype=np.intp)
+        contested = np.zeros(len(corners), dtype=bool)
+        for (index, _, owner, source), (_, chart_top) in zip(used, placements, strict=True):
+            material = materials[source]
+            if not material.get('allow_swatch_reuse'):
+                continue
+            result = _reuse_registered_swatch(hull['triangles'], corners, normals, owners, material, owner,
+                                               assigned == index, occupied)
+            if result is None:
+                continue
+            face_ids, chart_uv = result
+            contested[face_ids] |= proposed[face_ids] >= 0
+            proposed[face_ids] = index
+            pixels[face_ids] = chart_uv + [.5, chart_top + .5]
+
+        accepted = (proposed >= 0) & ~contested
+        back[accepted] = pixels[accepted] / back_size
+        generated[accepted] = True
+        for index, _, owner, source in used:
+            faces = np.flatnonzero(accepted & (proposed == index))
+            if not len(faces):
+                continue
+            entry = report[source]
+            entry['facesByOwner'][str(owner)] += len(faces)
+            entry['boundFaces'] += len(faces)
+            entry.setdefault('inferredSwatchReuse', {})[str(owner)] = faces.tolist()
+            donor_alpha = materials[source]['paint'][materials[source]['labels'] == owner, 3]
+            entry['swatchAlpha'] = 'opaque' if (donor_alpha == 255).all() else 'near-opaque'
     return atlas, front_uv, dict(back_face_uv=back, back_known_faces=observed,
                                    inferred_back_material_available=generated,
                                    back_material_atlas=back_atlas, back_material_evidence=back_evidence), report

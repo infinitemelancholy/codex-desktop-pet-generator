@@ -85,6 +85,11 @@ crossings and face contact. The compiler evaluates continuity at 48 yaw
 angles on eligible registered rigs. The action's `worldArmDepth` records
 accepted joint samples and frames alongside the attempted counts. Review
 `armSideReview` for probable left/right label swaps in the source.
+For newly analyzed video, inspect `planarRoot.acceptedWindows` for stretches
+where a single dancer moves against a stationary background. Each window uses
+its own source torso scale. The target keeps its last offset at a cut or loss
+of tracking. A registered `rootTranslations` track takes priority. Set
+`planarRoot` to `false` on a motion override to keep the dance in place.
 For a complete performance, inspect every shot and retain the original exposure
 times, including the final one. For filmed motion use `sampleMode:
 "source-continuous"` on the override. This preserves source poses while
@@ -197,6 +202,10 @@ For explicitly authored undersides, a frozen model can supply per-corner
 `back_face_uv` and per-face `back_known_faces` into its material atlas. Follow
 the underside contract below and retain generated-image provenance separately
 from observed fronts. Undeclared backs remain unknown.
+For `build --views`, an approved, near-opaque plain reverse swatch with a
+registered `targetFrontLayer` can also cover adjacent unbound faces in its
+original bounds. Inspect `inferredSwatchReuse` in the back-material report.
+Faces claimed by competing swatches remain unresolved.
 
 For reconstruction with separate physical parts and fine source artwork,
 read [layer-contract.md](references/layer-contract.md). Use the generic array
