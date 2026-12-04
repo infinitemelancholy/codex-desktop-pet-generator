@@ -456,7 +456,15 @@
   // first source ID for its unchanged morph texture lookup.
   phaseStart=performance.now();const morphSignatures=new Map();
   for(const name of morphNames){const channel=scene.expressionMorphs.channels[name];for(let i=0;i<channel.indices.length;i++){const id=channel.indices[i];morphSignatures.set(id,(morphSignatures.get(id)||'')+'|'+name+':'+channel.deltas[i].join(','));}}
-  const useFaceOwner=Boolean(cutoutMask||excludedOwners.length);
+  const repairUnit=materialMaskUnit+materialMasks.length;
+  const fragmentTextureCount=1+groups.length+lidImages.filter(Boolean).length+Number(Boolean(directional))+
+   Number(Boolean(flow))+Number(Boolean(cutoutMask))+Number(Boolean(underpaint))+Number(resolveBacking)+
+   Number(separateBack)+materialMasks.filter(Boolean).length;
+  const repairMatte=registeredSurfaceAlpha&&!coverageWitness&&scene.face_owners?.length*3===triangles.length&&
+   fragmentTextureCount<gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)&&
+   repairUnit<gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+  const repairViewportLimit=repairMatte?Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)):0;
+  const useFaceOwner=Boolean(cutoutMask||excludedOwners.length||repairMatte);
   if(useFaceOwner&&(!scene.face_owners||scene.face_owners.length*3!==triangles.length))throw Error('Directional material selection requires one owner per triangle');
   let alternate=null;
   if(scene.canonicalElevationPaint){
@@ -655,7 +663,7 @@ void main(){vec3 morphed=position;int id=int(vertexId);for(int channel=0;channel
    }`;
   }).join('\n');
   const fragment=`#version 300 es
-precision highp float;uniform sampler2D paint;${coverage?'uniform float inferredCoverageWeight;':''}${palmMaterials?'uniform vec3 palmMaterial;':''}${upperArms?'uniform float faceMaskOwner;':''}in vec2 sourceUV;in vec2 backSourceUV;flat in float observed;flat in float backObserved;flat in float semanticOwner;out vec4 color;
+precision highp float;uniform sampler2D paint;${coverage?'uniform float inferredCoverageWeight;':''}${palmMaterials?'uniform vec3 palmMaterial;':''}${upperArms?'uniform float faceMaskOwner;':''}in vec2 sourceUV;in vec2 backSourceUV;flat in float observed;flat in float backObserved;flat in float semanticOwner;layout(location=0)out vec4 color;
 ${separateBack?'uniform sampler2D backPaint;vec4 surfacePaint(vec2 uv,bool reverse){return reverse?texture(backPaint,uv):texture(paint,uv);}':''}
 ${occlusion?'uniform bool occlusionMask;':''}
 ${faceIds?'flat in highp uint faceCode;':''}
@@ -815,7 +823,23 @@ ${groups.map((group,i)=>(lidImages[i]?` if(faceGroups[${i}].lidWeight>0.0&&seman
 `).join('\n')}
  return ink;
 }
+${repairMatte?`layout(location=1)out vec4 matteOwner;
+uniform sampler2D matteEvidence;
+uniform bool repairMattePass;
+bool supportsMatteRepair(){
+ ivec2 p=ivec2(gl_FragCoord.xy);
+ ivec2 size=textureSize(matteEvidence,0);
+ if(any(lessThan(p,ivec2(1)))||any(greaterThanEqual(p,size-1)))return false;
+ if(texelFetch(matteEvidence,p,0).a>0.0)return false;
+ uint owner=uint(materialOwner+1.0);
+ vec4 expected=vec4(float(owner&255u),float((owner>>8u)&255u),float(owner>>16u),255.0)/255.0;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+  if((x!=0||y!=0)&&texelFetch(matteEvidence,p+ivec2(x,y),0)!=expected)return false;
+ }
+ return true;
+}`:''}
 void main(){
+${repairMatte?'matteOwner=vec4(0.0,0.0,0.0,0.5);bool matteRejected=false;':''}
 ${materialIds?'uint materialState=0u;':''}
 ${directional?`
  // Filter in tile coordinates so a screen pixel cannot pull from an adjacent pose or eye strip.
@@ -931,6 +955,7 @@ if(gl_FrontFacing){
   float opacity=baseCoverage+amount*atlasInk.a;
 ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atlasInk.rgb;
   float alpha=opacity;
+  ${repairMatte?'bool movedInView=false;':''}
   if(gl_FrontFacing&&observed>1.5){
    // Registered UV owns coverage where skinning moves its independently
    // painted surface beyond a directional tile's pixel footprint.
@@ -942,6 +967,7 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
    // A half-texel shift can expose otherwise completely rejected coverage.
    // Require a full texel before overriding any existing view coverage.
    vec2 projectedMotion=abs(vec2(dot(directionalBasis,surfaceMotion.xz),surfaceMotion.y)*scale);
+   ${repairMatte?'movedInView=dot(projectedMotion,projectedMotion)>1.e-8;':''}
    bool movedEnough=texels>=1.0||(max(projectedMotion.x,projectedMotion.y)>=0.5&&alpha<=0.0);
    if(alpha<color.a&&color.a>=254.5/255.0&&movedEnough){
     vec3 surface=(1.0-amount*atlasInk.a)*color.rgb+amount*atlasInk.rgb;
@@ -949,7 +975,13 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
     alpha=color.a;
    }
   }
-  if(alpha<=0.0){${coverageWitness?`coverageReport(4u,ink.a);return;`:`discard;`}}
+  if(alpha<=0.0){
+   ${repairMatte?`if(repairMattePass&&movedInView&&color.a>=254.5/255.0&&materialOwner>=0.0&&supportsMatteRepair()){
+    matteRejected=true;
+    alpha=1.0;
+    premultiplied=color.rgb;
+   }else `:''}{${coverageWitness?`coverageReport(4u,ink.a);return;`:`discard;`}}
+  }
   color.rgb=premultiplied/alpha;
   color.a=alpha`:`  if(opacity<=0.0){${coverageWitness?`coverageReport(4u,ink.a);return;`:`discard;`}}
   color.rgb=(baseCoverage*color.rgb+amount*atlasInk.rgb)/opacity;
@@ -975,6 +1007,11 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
  ${coverageWitness?`if(color.a<0.5/255.0){coverageReport(12u,ink.a);return;}discard;`:``}
  ${auditColor}
  ${resolveBacking?'color=overBacking(color);':''}
+ ${repairMatte?`if(repairMattePass&&(!matteRejected||color.a<254.5/255.0))discard;
+ if(color.a>=254.5/255.0&&materialOwner>=0.0){
+  uint owner=uint(materialOwner+1.0);
+  matteOwner=vec4(float(owner&255u),float((owner>>8u)&255u),float(owner>>16u),255.0)/255.0;
+ }`:''}
  }`;
   let program,buffer,indexBuffer,vao,texture,morphTexture,worldTexture,worldTextureData,mouthTextures,lidTextures,groupLocations,morphWidth,locations,ready=false,disposed=false,frames=0,rebuilds=0;
   const actionIndexBuffers=new Map(),occlusionBuffers=new Map();
@@ -986,6 +1023,48 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
   let underpaintImage,underpaintTexture,underpaintBuffer,sleeveBuffer;
   let coverageTexture,coverageWidth,coverageHeight,coverageSampler,coverageEnabled,liningUniform,backingUniform;
   const backingBuffers=new Map();
+  let matteTarget,matteSampler,mattePass;
+  let unavailableMatteSize;
+  function beginMatteEvidence(){
+   const {width,height}=canvas;
+   if(unavailableMatteSize?.[0]===width&&unavailableMatteSize[1]===height)return false;
+   if(matteTarget?.width!==width||matteTarget?.height!==height){
+    releaseMatteTarget();
+    const framebuffer=gl.createFramebuffer();
+    const depth=gl.createRenderbuffer();
+    const colors=[gl.createTexture(),gl.createTexture()];
+    matteTarget={framebuffer,depth,colors,width,height};
+    gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH24_STENCIL8,width,height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_STENCIL_ATTACHMENT,gl.RENDERBUFFER,depth);
+    gl.activeTexture(gl.TEXTURE0+repairUnit);
+    colors.forEach((texture,index)=>{
+     gl.bindTexture(gl.TEXTURE_2D,texture);
+     gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,width,height);
+     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+index,gl.TEXTURE_2D,texture,0);
+    });
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
+    gl.bindTexture(gl.TEXTURE_2D,null);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+     unavailableMatteSize=[width,height];
+     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+     releaseMatteTarget();
+     return false;
+    }
+   }else gl.bindFramebuffer(gl.FRAMEBUFFER,matteTarget.framebuffer);
+   return true;
+  }
+  function releaseMatteTarget(){
+   if(!matteTarget)return;
+   const {framebuffer,depth,colors}=matteTarget;
+   matteTarget=null;
+   gl.deleteFramebuffer(framebuffer);
+   gl.deleteRenderbuffer(depth);
+   colors.forEach(texture=>gl.deleteTexture(texture));
+  }
   let canonicalElevationBuffer=null;
   let matrices,rootMatrix=identity(),yaw=0;
   function setJointMatrices(rows){matrices=new Float32Array(flatRows(rows,16,'jointMatrices'));if(matrices.length!==jointCount*16)throw Error('jointMatrices must match joint_rest');}
@@ -1010,6 +1089,11 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
   function* uploadResources(){
    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
    phaseStart=performance.now();
+   matteTarget=null;unavailableMatteSize=null;
+   if(repairMatte){
+    matteSampler=gl.getUniformLocation(program,'matteEvidence');
+    mattePass=gl.getUniformLocation(program,'repairMattePass');
+   }
    buffer=gl.createBuffer();vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,expanded,gl.STATIC_DRAW);
    indexBuffer=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
    actionIndexBuffers.clear();
@@ -1193,6 +1277,7 @@ return loc;});
   }
   function disposeResources(){
    if(disposed)return;disposed=true;ready=false;image.close();materialMaskImages.forEach(bitmap=>bitmap?.close());backImage?.close();directionalImages.forEach(({image})=>image.close());flowImage?.close();underpaintImage?.close();[...mouthImages,...lidImages].forEach(image=>image?.close());
+   if(!gl.isContextLost())releaseMatteTarget();
    if(flowTexture&&!gl.isContextLost())gl.deleteTexture(flowTexture);
    cutoutImage?.close();
    if(cutoutTexture&&!gl.isContextLost())gl.deleteTexture(cutoutTexture);
@@ -1335,6 +1420,17 @@ return loc;});
     for(let i=0;i<count;i++){const from=i*3,to=i*4;for(let axis=0;axis<3;axis++){const value=points[from+axis];if(!Number.isFinite(value))throw Error('worldPositions must be finite');worldTextureData[to+axis]=value;}}
     gl.activeTexture(gl.TEXTURE0+worldTextureUnit);gl.bindTexture(gl.TEXTURE_2D,worldTexture);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,worldWidth,worldHeight,gl.RGBA,gl.FLOAT,worldTextureData);
    }
+   const frontView=Math.abs(Math.sin(yaw))<=1e-7&&Math.cos(yaw)>0;
+   const contact=obliqueContactActions.has(packet.actionId)&&
+    (packet.expression?.useLeftHand>.5||packet.expression?.useRightHand>.5);
+   if(repairMatte){
+    gl.activeTexture(gl.TEXTURE0+repairUnit);
+    gl.bindTexture(gl.TEXTURE_2D,null);
+   }
+   // Front-only occlusion groups and active authored oblique contacts keep
+   // their specialized passes. Only the ordinary indexed draw is replayed.
+   const safeRepair=repairMatte&&!frontView&&!contact&&canvas.width>2&&canvas.height>2&&
+    Math.max(canvas.width,canvas.height)<=repairViewportLimit&&beginMatteEvidence();
    gl.viewport(0,0,canvas.width,canvas.height);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);gl.disable(gl.DITHER);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.frontFace(gl.CW);gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
    const morphWeights=expressions?expressions.weights(packet.expression??{}):new Float32Array(1);
    if(viewMorphs.length){
@@ -1427,7 +1523,10 @@ return loc;});
     gl.uniform1f(locations.canonicalElevationFacing,facing[2]/Math.hypot(...facing));
    }
    gl.uniform1i(locations.paint,0);gl.uniformMatrix4fv(locations['jointMatrices[0]'],false,skinMatrices(packet.skinStretch));gl.uniform3fv(locations['jointRest[0]'],restUniform);gl.uniformMatrix4fv(locations.rootMatrix,false,rootMatrix);gl.uniform2f(locations.imageSize,...size);gl.uniform4fv(locations.viewBox,viewBox);gl.uniform1f(locations.yaw,yaw);
-   const frontView=Math.abs(Math.sin(yaw))<=1e-7&&Math.cos(yaw)>0;
+   if(repairMatte){
+    gl.uniform1i(matteSampler,repairUnit);
+    gl.uniform1i(mattePass,0);
+   }
    if(obliqueContact)gl.uniform1i(locations.obliqueContactPaint,0);
    if(sleeves){
     const enabled=frontView&&sleeves.actions.has(packet.actionId);
@@ -1592,8 +1691,7 @@ return loc;});
      drawRange(rearFill.faces);
      gl.depthRange(0,1);
     }
-   }else if(obliqueContactActions.has(packet.actionId)
-            &&(packet.expression?.useLeftHand>.5||packet.expression?.useRightHand>.5)){
+   }else if(contact){
     // Use the authored upper arm, sleeve and palm volumes under real depth
     // testing. The whole-body directional atlas is only for the base mesh.
     const drawRange=([first,last])=>gl.drawElements(gl.TRIANGLES,(last-first)*3,gl.UNSIGNED_INT,first*12);
@@ -1610,6 +1708,19 @@ return loc;});
    else{
     const faceIndexCount=frontView?standardFaceCount*3:allAngleIndices;
     gl.drawElements(gl.TRIANGLES,faceIndexCount,gl.UNSIGNED_INT,0);
+    if(safeRepair){
+     // Keep the original RGBA and only re-rasterize zero-alpha matte
+     // rejects when the resolved image confirms a same-owner opaque ring.
+     const {width,height,colors}=matteTarget;
+     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);
+     gl.blitFramebuffer(0,0,width,height,0,0,width,height,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+     gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null);
+     gl.clear(gl.DEPTH_BUFFER_BIT);
+     gl.activeTexture(gl.TEXTURE0+repairUnit);
+     gl.bindTexture(gl.TEXTURE_2D,colors[1]);
+     gl.uniform1i(mattePass,1);
+     gl.drawElements(gl.TRIANGLES,faceIndexCount,gl.UNSIGNED_INT,0);
+    }
    }
    frames++;return true;
   }

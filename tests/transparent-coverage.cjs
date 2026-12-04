@@ -77,7 +77,7 @@ async function verifyRegisteredSurfaceAlpha() {
     triangles.push([first,first+1,first+2],[first,first+2,first+3]);
     face_owners.push(owner,owner);known_faces.push(known,known);
   }
-  quad(28,48,92,0,1,true);
+  quad(28,48,92,0,0,true);
   quad(67,87,92,1,2,true);
   quad(92,108,68,1,3,false);
 
@@ -91,7 +91,7 @@ async function verifyRegisteredSurfaceAlpha() {
   const within=(x,y,left,top,right,bottom)=>x>=left&&x<right&&y>=top&&y<bottom;
   function material(x,y) {
     const boot=within(x,y,28,32,48,92)||within(x,y,67,32,87,92)||within(x,y,92,32,108,68);
-    const strapOpening=within(x,y,72,47,79,54);
+    const strapOpening=within(x,y,72,47,79,54)||(x===38&&y===79);
     const lace=within(x,y,68,60,85,65)||within(x,y,68,68,85,73);
     return [42,129,160,!boot||strapOpening?0:lace?96:255];
   }
@@ -101,11 +101,13 @@ async function verifyRegisteredSurfaceAlpha() {
       const texel=material(x,y);
       if(within(x,y,32,42,44,54)||within(x,y,68,68,85,73)||within(x,y,95,41,104,54))texel[3]=0;
       if(within(x,y,32,55,44,61))texel[3]=96;
+      if(x===38&&y===75||x===28&&y===75)texel[3]=0;
       return texel;
     }),
     '/cutout.png':await makePaint(2*w,(x,y)=>[within(x,y,72,78,80,84)?255:0,0,0,255]),
   };
   const base={positions,uv,triangles,skin_joints,skin_weights,face_owners,known_faces,
+    opaqueBackingOwners:[0],
     inferredMaterialAvailable:[false,false,false,false,true,true],
     imageSize:[w,h],textureSize:[w,h],textureURL:'paint.png',joint_rest:[[0,0,0],[0,0,0]],
     directionalCutout:{textureURL:'cutout.png',owners:[2],top:0,height:h,threshold:.5}};
@@ -124,25 +126,33 @@ async function verifyRegisteredSurfaceAlpha() {
       points:{repair:[39,48]}},
     aboveHalfTexel:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(.75,0),translation(0,0)]},
       points:{repair:[39,48],projectedCoverage:[39,57]}},
-    skinned:{packet:{rootMatrix:translation(0,0),jointMatrices:[translation(4,3),translation(-4,3)]},points:{
+    stationaryHole:{packet:{yaw:1e-5,rootMatrix:translation(0,0),
+      jointMatrices:[translation(0,0),translation(0,0)]},points:{small:[38,75]}},
+    movingHole:{packet:{yaw:1e-5,rootMatrix:translation(0,-.25),
+      jointMatrices:[translation(0,.25),translation(0,0)]},points:{
+      small:[38,75],authored:[38,79],exterior:[28,75],larger:[38,48],legGap:[57,68],
+    }},
+    skinned:{packet:{yaw:0,rootMatrix:translation(0,0),jointMatrices:[translation(4,3),translation(-4,3)]},points:{
       repair:[40,48],strapOpening:[71,52],lace:[71,64],missingLace:[71,73],
       legGap:[57,68],explicitCutout:[71,83],weakMaterial:[96,48],opaqueBoot:[72,77],
     }},
   };
+  function drawCheck(renderer,packet){
+    if(!renderer.render(packet))throw Error('Failed to draw registered alpha control');
+    return renderer.readPixels();
+  }
   const result={};
   for(const registered of [false,true]){
     const scene={...base,directionalPaint:{...directionalPaint,registeredSurfaceAlpha:registered}};
-    const contexts=[];
+    const contexts=[],canvases=[];
     try {
       for(const pass of [{},{faceIds:true},{coverageWitness:1},{coverageWitness:2}]){
         const canvas=Object.assign(document.createElement('canvas'),{width:w,height:h});
+        canvases.push(canvas);
         contexts.push(await PetModelRenderer.create(canvas,scene,{...options,...pass}));
       }
       result[registered?'registered':'projected']=Object.fromEntries(Object.entries(poses).map(([name,{packet,points}])=>{
-        const pixels=contexts.map(renderer=>{
-          if(!renderer.render(packet))throw Error('Failed to draw registered alpha control');
-          return renderer.readPixels();
-        });
+        const pixels=contexts.map(renderer=>drawCheck(renderer,packet));
         const out=Object.fromEntries(Object.entries(points).map(([key,[x,y]])=>{
           const start=4*(y*w+x);
           return [key,pixels.map(buffer=>Array.from(buffer.slice(start,start+4)))];
@@ -151,6 +161,38 @@ async function verifyRegisteredSurfaceAlpha() {
         out.rejectionMatches=pixels[2].every((value,index)=>index%4!==3||value===pixels[3][index]);
         return [name,out];
       }));
+      if(registered){
+        const packet=poses.movingHole.packet;
+        const canvas=canvases[0],renderer=contexts[0],gl=canvas.getContext('webgl2');
+        const before=drawCheck(renderer,packet);
+        const notice=event=>new Promise(resolve=>canvas.addEventListener(event,resolve,{once:true}));
+        const loss=gl.getExtension('WEBGL_lose_context');
+        const lost=notice('webglcontextlost');
+        loss.loseContext();
+        await lost;
+        await new Promise(resolve=>setTimeout(resolve,100));
+        const restored=notice('webglcontextrestored');
+        loss.restoreContext();
+        await restored;
+        result.recreated=drawCheck(renderer,packet).every((byte,i)=>byte===before[i])&&gl.getError()===0;
+
+        const constrained=Object.assign(document.createElement('canvas'),{width:w,height:h});
+        const constrainedGL=constrained.getContext('webgl2',{alpha:true,premultipliedAlpha:false,
+          antialias:false,preserveDrawingBuffer:true,stencil:true});
+        const limit=constrainedGL.getParameter.bind(constrainedGL);
+        const baselineCanvas=Object.assign(document.createElement('canvas'),{width:w,height:h});
+        const projected=await PetModelRenderer.create(baselineCanvas,{...base,directionalPaint},options);
+        const expected=drawCheck(projected,packet);
+        projected.dispose();
+        result.limits=[];
+        for(const parameter of [constrainedGL.MAX_TEXTURE_IMAGE_UNITS,constrainedGL.MAX_COMBINED_TEXTURE_IMAGE_UNITS]){
+          constrainedGL.getParameter=name=>name===parameter?1:limit(name);
+          const fallback=await PetModelRenderer.create(constrained,scene,options);
+          try {
+            result.limits.push(drawCheck(fallback,packet).every((byte,i)=>byte===expected[i])&&constrainedGL.getError()===0);
+          }finally{fallback.dispose();}
+        }
+      }
     } finally {contexts.forEach(renderer=>renderer.dispose());}
   }
   return result;
@@ -242,6 +284,19 @@ test('WebGL transparency and registered surface alpha',
         assert.equal(id[3],alpha);
         assert.deepEqual(witness,transparent);
         assert.deepEqual(depth,transparent);
+      }
+    });
+    await t.test('A moving registered matte repairs only isolated same-owner coverage',()=>{
+      const {projected,registered}=data.registered;
+      const transparent=[0,0,0,0];
+      assert.equal(data.registered.recreated,true);
+      assert.deepEqual(data.registered.limits,[true,true]);
+      assert.deepEqual(registered.stationaryHole.small,projected.stationaryHole.small);
+      assert.deepEqual(registered.stationaryHole.small.slice(0,3),[transparent,transparent,[2,0,0,164]]);
+      assert.deepEqual(registered.movingHole.small.slice(0,3),[[42,129,160,255],[2,0,0,255],[2,0,0,164]]);
+      for(const key of ['authored','exterior','larger','legGap']){
+        assert.deepEqual(registered.movingHole[key],projected.movingHole[key]);
+        assert.equal(registered.movingHole[key][0][3],0);
       }
     });
   } finally {
