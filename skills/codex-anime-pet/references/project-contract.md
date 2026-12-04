@@ -51,11 +51,14 @@ To add exterior paint to an existing reconstruction, put the additional
 registrations in `materialViews` alongside `views`. Each has the same reference,
 camera and owner-mask fields as a reconstruction view. Use a distinct source
 image of the character in the same rest pose for each registration.
-The builder projects these images onto fully unpainted, visible triangles.
+The builder projects these images onto fully unpainted, visible triangles and
+fills unresolved texels in partially painted charts from visible, opaque samples of the same part.
 The source footprint must lie inside one opaque part. A triangle with no
 prior part assignment needs matching evidence from two distinct directions.
 The original geometry, skin, and part assignments are retained. The build report
-lists the number of triangles bound to each image under `supplementalExteriorFaces`.
+lists whole triangles bound to each image under `supplementalExteriorFaces` and
+individual samples under `partialMaterialSourceTexels`. Partial chart recovery
+preserves existing paint, sampling coordinates and alpha.
 
 For a view with a locally uncertain silhouette, an optional
 `silhouetteTolerancePath` and `silhouetteToleranceSha256` register a

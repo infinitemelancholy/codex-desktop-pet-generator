@@ -76,3 +76,47 @@ def test_separated_donor_charts_fill_small_regions_of_the_existing_atlas():
     placements = _pack_chart_crops(reserved, np.array([0, 1]), np.array([0, 0]), charts, views)
     assert sorted(placement[1] for placement in placements) == [[0], [1]]
     assert all(np.prod(high-low) < 90 for _, _, low, high, _ in placements)
+
+
+def test_extra_view_paints_only_opaque_same_part_first_hits_in_partial_chart():
+    from petgen.multiview import _bake_partial_charts
+
+    corners = np.array([[[2, 2, 0], [10, 2, 0], [2, 10, 0]],
+                        [[5.75, 3.75, 1], [6.75, 3.75, 1], [5.75, 4.75, 1]]])
+    hull = dict(positions=corners.reshape(-1, 3), triangles=np.arange(6).reshape(2, 3),
+                face_normals=np.tile([0, 0, 1], (2, 1)), face_owners=np.array([2, 3]),
+                known_faces=np.array([False, True]))
+    camera = dict(right=[1, 0, 0], down=[0, 1, 0], toward=[0, 0, 1],
+                  center=[0, 0, 0], pixelsPerUnit=1, principalPoint=[0, 0])
+    base = np.zeros((18, 32, 4), np.uint8)
+    base[:, :5] = [89, 30, 51, 255]
+    base_labels = np.zeros(base.shape[:2], np.int32)
+    base_labels[:, :5] = 2
+    donor = np.full_like(base, [40, 140, 80, 255])
+    donor[:, 8, 3] = 254
+    extra_labels = np.full(base.shape[:2], 2, np.int32)
+    extra_labels[:, 9:] = 3
+    originals = base.copy()
+    originals[0, -1] = [255, 0, 255, 255]
+    uv = np.broadcast_to([31.5 / 32, .5 / 18], (2, 3, 2)).copy()
+    photos = [dict(sourceId='front', camera=camera, rgba=base, owner_mask=base_labels)]
+    extra = [dict(sourceId='extra', camera=camera, rgba=donor, owner_mask=extra_labels)]
+
+    old, old_uv, old_faces, old_counts, _, old_marks = _bake_partial_charts(
+        hull, photos, originals, uv.copy(), 0)
+    new, new_uv, new_faces, new_counts, _, new_marks = _bake_partial_charts(
+        hull, photos, originals, uv.copy(), 0, material_views=extra)
+    np.testing.assert_array_equal(old_uv, new_uv)
+    np.testing.assert_array_equal(old_faces, new_faces)
+    np.testing.assert_array_equal(old[..., 3], new[..., 3])
+    changed = (old != new).any(axis=2)
+    assert new_counts['front'] == old_counts['front']
+    assert new_counts['extra'] == changed.sum() > 0
+    np.testing.assert_array_equal(old_marks[~changed], new_marks[~changed])
+    assert (old[changed] == [255, 0, 255, 255]).all()
+    assert (new[changed] == [40, 140, 80, 255]).all()
+    assert (new_marks[changed] == [0, 255, 0, 255]).all()
+    assert changed[19, 9]  # Visible opaque source at (6.5, 2.5).
+    assert not changed[19, 11]  # A contributing source texel has alpha 254.
+    assert not changed[19, 13]  # The sampling footprint crosses a part boundary.
+    assert not changed[22, 8]  # Nearer geometry hides the chart at (6, 4).

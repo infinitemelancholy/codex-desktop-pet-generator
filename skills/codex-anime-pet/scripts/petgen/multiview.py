@@ -13,7 +13,7 @@ from .surfaces import _front_area_unoccluded, _frontmost_triangle_depth, _owned_
 from .windows_paths import native, read_text, resolve
 
 
-def _visible_source_samples(projected_triangles, image, points, labels, owners):
+def _visible_source_samples(projected_triangles, image, points, labels, owners, *, opaque_only=False):
     shape = points.shape[:-1]
     xy = points[..., :2].reshape(-1, 2)
     pixel = np.floor(xy + .5).astype(np.intp)
@@ -38,6 +38,9 @@ def _visible_source_samples(projected_triangles, image, points, labels, owners):
         weights = np.prod(np.where(taps, fraction[:, None, :], 1 - fraction[:, None, :]), axis=2)
         alpha = weights * colors[..., 3] * compatible
         coverage = alpha.sum(axis=1)
+        if opaque_only:
+            opaque = ((weights == 0) | (compatible & (colors[..., 3] == 255))).all(axis=1)
+            coverage[~opaque] = 0
         rgb = np.zeros((len(owned_xy), 3), dtype=float)
         np.divide((colors[..., :3] * alpha[..., None]).sum(axis=1), coverage[:, None],
                   out=rgb, where=coverage[:, None] > 0)
@@ -50,7 +53,37 @@ def _visible_source_samples(projected_triangles, image, points, labels, owners):
     return rgba.reshape((*shape, 4)), visible.reshape(shape)
 
 
-def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
+def _sample_extra_chart_texels(hull, views, corners, faces, points):
+    """Find opaque, same-part first hits for unresolved texels of existing charts."""
+    labels = hull['face_owners'][faces]
+    colors = np.zeros((len(points), 3), dtype=np.uint8)
+    sources = np.full(len(points), -1, dtype=np.intp)
+    best_facing = np.zeros(len(points))
+    for index, view in enumerate(views):
+        camera = view['camera']
+        basis = np.asarray([camera['right'], camera['down'], camera['toward']])
+        facing = hull['face_normals'][faces] @ basis[2]
+        candidates = np.flatnonzero(facing > best_facing + 1e-6)
+        if not len(candidates):
+            continue
+        center = camera['center']
+        scale, principal = camera['pixelsPerUnit'], camera['principalPoint']
+        projected = (corners - center) @ basis.T
+        projected[..., :2] = projected[..., :2] * scale + principal
+        queries = (points[candidates] - center) @ basis.T
+        queries[:, :2] = queries[:, :2] * scale + principal
+        rgba, visible = _visible_source_samples(
+            projected, view['rgba'], queries[:, None], view['owner_mask'],
+            labels[candidates], opaque_only=True)
+        known = visible[:, 0] & (rgba[:, 0, 3] == 255)
+        selected = candidates[known]
+        sources[selected] = index
+        colors[selected] = rgba[known, 0, :3]
+        best_facing[selected] = facing[selected]
+    return colors, sources
+
+
+def _bake_partial_charts(hull, views, atlas, uv, extension_distance, *, material_views=()):
     evidence = np.zeros_like(atlas)
     evidence[..., 3] = 255
     evidence[..., 1] = np.where(atlas[..., 3] > 0, 255, 0)
@@ -164,6 +197,24 @@ def _bake_partial_charts(hull, views, atlas, uv, extension_distance):
         uv[face] = (np.array([left + .5, top + .5]) + corners_uv) / packed_size
     counts = np.bincount(source_indices[source_indices >= 0], minlength=len(views))
     attributed = {view['sourceId']: int(count) for view, count in zip(views, counts) if count}
+    if material_views:
+        # Existing chart footprints and alpha stay fixed. Only unresolved
+        # opaque texels in positive-owner charts are eligible for extra paint.
+        index = np.arange(tile_count, dtype=np.intp)
+        x = (index % tiles_per_row * tile_size)[:, None] + sample_x
+        y = (height + index // tiles_per_row * tile_size)[:, None] + sample_y
+        rows, texels = np.nonzero((packed_evidence[y, x, 0] != 0)
+                                  & (hull['face_owners'][faces, None] > 0))
+        pending = faces[rows]
+        points = np.einsum('vi,vij->vj', grid[texels], corners[pending])
+        colors, sources = _sample_extra_chart_texels(hull, material_views, corners, pending, points)
+        found = sources >= 0
+        ty, tx = y[rows[found], texels[found]], x[rows[found], texels[found]]
+        packed[ty, tx, :3] = colors[found]
+        packed_evidence[ty, tx, :2] = [0, 255]
+        counts = np.bincount(sources[found], minlength=len(material_views))
+        attributed.update({view['sourceId']: int(count)
+                           for view, count in zip(material_views, counts, strict=True) if count})
     return packed, uv, recovered, attributed, extended_texels, packed_evidence
 
 
@@ -434,7 +485,8 @@ def build_registered_views(root, project, specification, front_source, *, bindin
     for index, start in enumerate(starts):
         selected = hull['face_source_index'] == index
         uv[selected] = (hull['source_uv'][selected] + [start+.5, .5]) / [atlas.shape[1], atlas.shape[0]]
-    atlas, uv, recovered, patch_samples, extended_texels, material_evidence = _bake_partial_charts(hull, views, atlas, uv, extension)
+    atlas, uv, recovered, patch_samples, extended_texels, material_evidence = _bake_partial_charts(
+        hull, views, atlas, uv, extension, material_views=material_views)
     extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
     exterior_counts = {}
     if material_views:
