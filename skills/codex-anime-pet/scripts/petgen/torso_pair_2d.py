@@ -168,7 +168,7 @@ def check_torso_flow(before, after, before_rgb, after_rgb):
     if not _consecutive(before, after):
         return None
     prior, current = _flow_torso(before), _flow_torso(after)
-    if prior is None or current is None or prior[1] >= .45:
+    if prior is None or current is None or min(prior[1], current[1]) >= .45:
         return None
     start, score, angle, span = prior
     end, _, end_angle, end_span = current
@@ -201,24 +201,41 @@ def collect_torso_flow_support(frames):
     if not any(TORSO_FLOW_KEY in row for row in frames):
         return {}
     output = {}
-    anchor = None
-    next_frame = None
-    next_track = None
-    for index in reversed(range(len(frames))):
-        row = frames[index]
+    observations = []
+    for row in frames:
         person = _single_actor(row)
         track = person.get('actorTrackId') if person is not None else None
-        raw = _dwp_torso(person) if track else None
-        link = row.get(TORSO_FLOW_KEY)
-        if raw is not None and raw[1] >= .45:
-            anchor = row
-        elif (anchor is not None and track and track == next_track and _consecutive(row, next_frame)
-              and link is not None and link['nextSourceFrameId'] == next_frame['sourceFrameId']
-              and anchor['ptsMs'] - row['ptsMs'] <= 150. + 1e-6):
-            output[index] = dict(**link, supportMode='source-pixel-flow-to-observed-anchor',
+        observations.append((track, _dwp_torso(person) if track else None))
+
+    # Preserve later-anchor evidence for existing documents and fill the
+    # remaining directions from an earlier anchor when the same links exist.
+    for step in (-1, 1):
+        anchor = None
+        indices = reversed(range(len(frames))) if step < 0 else range(len(frames))
+        for index in indices:
+            row = frames[index]
+            track, raw = observations[index]
+            if raw is not None and raw[1] >= .45:
+                anchor = row
+                continue
+            if anchor is None:
+                continue
+            adjacent = index - step
+            before, after = frames[min(index, adjacent)], frames[max(index, adjacent)]
+            link = before.get(TORSO_FLOW_KEY)
+            if (raw is None or track != observations[adjacent][0] or not _consecutive(before, after)
+                    or link is None or link['nextSourceFrameId'] != after['sourceFrameId']
+                    or abs(anchor['ptsMs'] - row['ptsMs']) > 150. + 1e-6):
+                anchor = None
+                continue
+            if index in output:
+                continue
+            evidence = dict(link)
+            if step > 0:
+                evidence.pop('nextSourceFrameId')
+                evidence.update(previousSourceFrameId=before['sourceFrameId'],
+                                sourceScore=raw[1], originalDirectionDeg=_direction(raw[0]))
+            output[index] = dict(**evidence, supportMode='source-pixel-flow-to-observed-anchor',
                                  anchorFrameIds=[anchor['sourceFrameId']],
                                  sourceFrameId=row['sourceFrameId'], sourcePtsMs=row['ptsMs'])
-        else:
-            anchor = None
-        next_frame, next_track = row, track
     return output

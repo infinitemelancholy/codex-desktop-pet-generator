@@ -8,7 +8,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen.motion_reference import compile_observed_motion
 from petgen.torso_direction import summarize_torso_direction
-from petgen.torso_pair_2d import LANDMARKS, TORSO_FLOW_KEY, check_torso_flow
+from petgen.torso_pair_2d import LANDMARKS, TORSO_FLOW_KEY, check_torso_flow, collect_torso_flow_support
 
 
 class SourceTorsoFlowTest(unittest.TestCase):
@@ -58,6 +58,33 @@ class SourceTorsoFlowTest(unittest.TestCase):
         cut = compile_observed_motion(frames, rig, joint_map, **options)
         self.assertNotIn('sourceTorsoDirectionSupport', cut['observationEvidence'][0])
         self.assertTrue(cut['frames'][1]['interpolationBreakBefore'])
+
+
+    def test_earlier_anchor_support_is_bounded_and_stops_at_actor_break(self):
+        texture = np.random.default_rng(13).integers(0, 255, (128, 128, 3), dtype=np.uint8)
+        points = [(57, 32), (75, 32), (48, 74), (66, 74)]
+        frames = []
+        for index in range(4):
+            joints = [dict(name=name, x=x + 2 * index, y=y,
+                           score=.35 if index and name == 'right_shoulder' else .9)
+                      for name, (x, y) in zip(LANDMARKS, points, strict=True)]
+            frames.append(dict(index=index, sourceFrameId=f'source:{index}', ptsMs=60 * index,
+                               durationMs=60, shotId=0, width=128, height=128,
+                               detectionState='detected',
+                               observations=[dict(actorTrackId='actor', inferenceKind='detected-person', joints=joints)]))
+        for i, (before, after) in enumerate(zip(frames[:-1], frames[1:], strict=True)):
+            link = check_torso_flow(before, after, np.roll(texture, 2 * i, axis=1),
+                                    np.roll(texture, 2 * (i + 1), axis=1))
+            self.assertIsNotNone(link)
+            before[TORSO_FLOW_KEY] = link
+
+        supported = collect_torso_flow_support(frames)
+        self.assertEqual(set(supported), {1, 2})
+        self.assertEqual(supported[2]['anchorFrameIds'], ['source:0'])
+        self.assertEqual(supported[2]['previousSourceFrameId'], 'source:1')
+        self.assertEqual(supported[1]['sourceScore'], .35)
+        frames[1]['observations'][0]['actorTrackId'] = 'new-actor'
+        self.assertEqual(collect_torso_flow_support(frames), {})
 
 
 if __name__ == '__main__':
