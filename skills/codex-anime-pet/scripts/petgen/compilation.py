@@ -1176,7 +1176,14 @@ def check_build(directory, revision=None):
         support_frozen = not support_mismatches
     quality = summarize(json.loads(read_text(root / "evidence" / selected["revision"] / "quality.json")))
     report = json.loads(read_text(target / "build-report.json"))
+    pose_reviews = []
+    motion_report = target / "motion-reference-report.json"
+    if is_file(motion_report):
+        for action in json.loads(read_text(motion_report)).get("motionOverrideReport", []):
+            reviews = {key: action[key] for key in ("sourcePoseReview", "retargetPoseReview") if key in action}
+            if reviews:
+                pose_reviews.append(dict(actionId=action["actionId"], **reviews))
     return dict(revision=selected["revision"], buildRoot=str(target), resourceHashesPassed=not mismatches,
                 frozenRuntimeSupportFilesValidated=support_frozen,
-                mismatches=mismatches, build=report, quality=quality,
+                mismatches=mismatches, build=report, quality=quality, motionPoseReviews=pose_reviews,
                 installable=not mismatches and quality["preInstallGatesPassed"])

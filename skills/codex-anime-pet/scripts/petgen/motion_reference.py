@@ -461,6 +461,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     estimator = adapter
     from .arm_identity import ArmIdentity
     from .source_arm_flow import SourceArmFlow
+    from .source_pose_diagnostics import SOURCE_POSE_PIXELS, inspect_source_pose_pixels, review_source_pose
     from .torso_pair_2d import TORSO_FLOW_KEY, check_torso_flow, collect_torso_flow_support
     arm_identity = ArmIdentity()
     arm_flow = SourceArmFlow()
@@ -500,6 +501,9 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
                                                 shot_id=frame.shot_id)
             boxes = [person["bbox"] for person in observation["observations"]]
             if previous is not None and previous.shot_id == frame.shot_id:
+                pose_pixels = inspect_source_pose_pixels(rows[-1], row, previous.rgb, frame.rgb)
+                if pose_pixels is not None:
+                    row[SOURCE_POSE_PIXELS] = pose_pixels
                 torso_link = check_torso_flow(rows[-1], row, previous.rgb, frame.rgb)
                 if torso_link is not None:
                     rows[-1][TORSO_FLOW_KEY] = torso_link
@@ -531,6 +535,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
                 retargetDefaults={"wristClearance": "from-character", "planarRoot": PLANAR_ROOT_MODE},
                 poseDepth=depth_summary, armSideReview=arm_sides, sourceArmFlowReview=arm_flow_review,
+                sourcePoseReview=review_source_pose(rows),
                 **({"sourceTorsoDirectionReview": torso_review} if torso_review else {}),
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
                 sourceStartPtsMs=start,modelHashes=MODEL_HASHES,
@@ -569,6 +574,7 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
                 detectedFrames=sum(row["detectionState"] == "detected" for row in rows), poseDepth=observation["poseDepth"],
                 armSideReviewFrames=observation["armSideReview"]["candidateFrames"],
                 correctedArmFrames=observation['sourceArmFlowReview']['changedFrames'],
+                sourcePoseReview=observation['sourcePoseReview'],
                 actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}),
                 **({"sourceTorsoDirectionReview": observation["sourceTorsoDirectionReview"]}
                    if "sourceTorsoDirectionReview" in observation else {}))
@@ -1466,10 +1472,17 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 if any((axis + row[child]) @ axis <= 0 for row in adjusted_frames.values()):
                     raise ValueError('A source pose stretch must keep positive axial length: '+names[child])
             clip['skinStretchChildren'] = pairs
+        from .source_pose_diagnostics import review_retargeted_pose, review_source_pose
         from .torso_direction import summarize_torso_direction
         clip['torsoDirectionCoverage'] = summarize_torso_direction(
             clip, frames, rig, mapping, aim_children=options.get('aim_children'),
             aim_spans=options.get('aim_spans'))
+        source_pose_review = review_source_pose(
+            frames, actors_used, score_threshold=options['score_threshold'],
+            break_before=[i for i, row in enumerate(clip['observationEvidence']) if
+                          row.get('interpolationBreakBefore') in ('explicit-source-break', 'reviewed-source-cut')])
+        retarget_pose_review = review_retargeted_pose(
+            frames, actors_used, clip, rig, clip['torsoDirectionCoverage'], source_pose_review)
         clip.update(observationReferenceId=reference_id,observationSha256=reference['sha256'],
                     targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash)
         actions[action]=clip
@@ -1486,7 +1499,8 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
             selection['sourceSegments'] = segments
         root_transferred = 'rootTranslations' in request or bool(clip.get('planarRoot', {}).get('movedFrames'))
         reports[action]=dict(actionId=action,observationReferenceId=reference_id,observationSha256=reference['sha256'],
-            torsoDirectionCoverage=clip['torsoDirectionCoverage'],
+            torsoDirectionCoverage=clip['torsoDirectionCoverage'], sourcePoseReview=source_pose_review,
+            retargetPoseReview=retarget_pose_review,
             targetCharacterId=character_id,targetOutfitId=outfit_id,targetRigSha256=rig_hash,
             actorSelection=selection,
             sourceFrameCount=len(frames),compiledFrameCount=len(clip['frames']),durationMs=clip['durationMs'],
