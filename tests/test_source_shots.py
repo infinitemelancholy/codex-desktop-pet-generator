@@ -49,6 +49,17 @@ class SourceShotsTest(unittest.TestCase):
 
         self.assertEqual([frame.shot_id for frame in assign_source_shots(iter(frames))], [0, 1])
 
+    def test_saturated_rolling_flash_stays_in_shot_and_strong_edit_starts_next_shot(self):
+        ramp = np.tile(np.arange(64, dtype=np.uint8) + 25, (64, 1))
+        image = np.repeat(ramp[:, :, None], 3, axis=2)
+        flash = image.copy()
+        flash[16:] = np.minimum(image[16:].astype(np.int16) + 185, 255)
+        edit = image[:, ::-1] + 140
+        frames = [SimpleNamespace(rgb=rgb) for rgb in (image, flash, image, edit, edit)]
+
+        self.assertEqual([frame.shot_id for frame in assign_source_shots(iter(frames))],
+                         [0, 0, 0, 1, 1])
+
     def test_explicit_indices_split_across_source_shots_without_reselecting_actors(self):
         rest = np.array([[50., 50., 0.], [50., 30., 0.]])
         rig = dict(joint_names=["root", "head"], joint_parents=np.array([-1, 0]),

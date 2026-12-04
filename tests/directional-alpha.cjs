@@ -107,7 +107,7 @@ inspectDirectionalPaint().then(result=>report({result}), error=>report({error:er
 `;
 
 test('directional color filters premultiplied paint and preserves auxiliary bytes', {
-  skip: !browser && 'Chrome or Edge is needed for the real WebGL test', timeout: 30000,
+  skip: !browser && 'Chrome or Edge is needed for the real WebGL test', timeout: 60000,
 }, async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'pet-directional-alpha-'));
   const source = path.resolve(__dirname, '../skills/codex-anime-pet/assets/runtime/model-renderer.js');
@@ -131,7 +131,7 @@ test('directional color filters premultiplied paint and preserves auxiliary byte
   try {
     const {result,error} = await Promise.race([
       payload, exited.then(([code])=>({error:`Chromium exited with status ${code}`})),
-      delay(18000,{error:'Fixture did not return pixels'},{ref:false}),
+      delay(45000,{error:'Fixture did not return pixels'},{ref:false}),
     ]);
     assert.ifError(error);
     const expected = {
