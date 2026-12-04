@@ -19,7 +19,8 @@ from PIL import Image
 
 from .deployment import _build, PreviewHandler, preview_server
 from .project import SKILL_ROOT, sha256, write_json
-from .render_audit import (RenderedSample, _transparent_sample, _transparent_summary,
+from .render_audit import (RenderedSample, _CoverageDiagnosisCollector, _render_coverage_diagnosis,
+                           _render_coverage_inputs, _transparent_sample, _transparent_summary,
                            audit_rendered_components)
 from .video_preview import _browser_path, _stop
 from .windows_paths import makedirs, open_path, read_text, resolve
@@ -173,14 +174,16 @@ def _decode_labels(raw, shape, plan):
         visible = codes[..., 3] > 20
         if np.any(visible & ((ids < 0) | (ids >= len(plan['owners'])) | (states > 4))):
             raise ValueError('Exposure audit returned invalid visible material IDs')
+        facing = (packed >> 20) & 1
         counts = np.bincount(states[visible], minlength=len(_MATERIAL_STATES))
         failed = visible & ((states == 1) | (states == 2))
         failures, frequency = np.unique(packed[failed], return_counts=True)
     else:
         ids = packed-1
-        counts, failures, frequency = None, (), ()
+        counts = facing = failed = None
+        failures, frequency = (), ()
     ids[codes[..., 3] == 0] = -1
-    return ids, counts, zip(failures, frequency)
+    return ids, counts, zip(failures, frequency), facing, failed
 
 
 def _fragment_scores(rgba, ids, protected):
@@ -236,7 +239,7 @@ def _write_witnesses(output, angle, retained, plan):
                                    clock=plan['plan'][index], **files[index])
     return witnesses
 
-def _analyze(receive, plan, yaws, output, *, front_hits=None):
+def _analyze(receive, plan, yaws, output, *, front_hits=None, diagnostics=None, scene=None):
     width, height = plan['width'], plan['height']
     shape = (height, width, 4)
     raster_bytes = width*height*4
@@ -248,6 +251,9 @@ def _analyze(receive, plan, yaws, output, *, front_hits=None):
     staged = []
     owners = plan['owners']
     owner_array = np.asarray(owners, dtype=np.int32)
+    diagnostic_inputs = (_render_coverage_inputs(scene, owner_array)
+                         if diagnostics is not None and owners and (plan['hasMaterialIds'] or has_coverage)
+                         else None)
     protected = {face for start,end in plan['protectedRanges'] for face in range(start,end)}
     legal_owners = set(plan['detachedOwners'])
     protected_labels = np.asarray([i in protected or owner in legal_owners for i, owner in enumerate(owners)], dtype=bool)
@@ -283,10 +289,10 @@ def _analyze(receive, plan, yaws, output, *, front_hits=None):
                     if coverage is not None:
                         digest.update(data[offset:offset+label_end])
                         transparent_digest.update(coverage)
-                    ids = None
+                    ids = facing = unbound = None
                     scores = {}
                     if raw is not None:
-                        ids, counts, failures = _decode_labels(raw,shape,plan)
+                        ids, counts, failures, facing, unbound = _decode_labels(raw,shape,plan)
                         if counts is not None:
                             for key,value in zip(_MATERIAL_STATES, counts, strict=True):
                                 material[key] += int(value)
@@ -307,6 +313,21 @@ def _analyze(receive, plan, yaws, output, *, front_hits=None):
                         if counts['confirmedInteriorMatte']:
                             transparent_affected += 1
                             scores['largestTransparentMatteHole'] = counts['confirmedInteriorMatte']
+                    if diagnostic_inputs is not None:
+                        diagnosis = _render_coverage_diagnosis(
+                            rgba, owner_array, ids, facing, unbound, coverage, diagnostic_inputs)
+                        clock = plan['plan'][index]
+
+                        def witness_digests():
+                            return {name: hashlib.sha256(blob).hexdigest() for name, blob in (
+                                ('rgba8', rgba), ('materialIdsRgba8', raw), ('rejectedFacesRgba8', coverage))
+                                    if blob is not None}
+
+                        diagnostics.record(diagnosis, yaw, clock['timeMs'], clock, witness_digests)
+                        ranked = diagnosis['pixelCounts']
+                        for category in ('unregisteredBackSurface', 'activeSurfaceLowCoverage'):
+                            if ranked[category]:
+                                scores[category] = ranked[category]
                     scores.update(_fragment_scores(rgba,ids,protected_labels))
                     for category, score in scores.items():
                         if category not in retained or score > retained[category][0]:
@@ -343,7 +364,8 @@ def _analyze(receive, plan, yaws, output, *, front_hits=None):
         for category, (_, key, _, _, _) in candidate_frames.items():
             unresolved = [piece for piece in audit['samples'][start+key]['pieces']
                           if piece['classification'] in review]
-            if unresolved or category in ('largestMissingMaterial', 'largestTransparentMatteHole'):
+            if unresolved or category in ('largestMissingMaterial', 'largestTransparentMatteHole',
+                                          'unregisteredBackSurface', 'activeSurfaceLowCoverage'):
                 details[category] = unresolved
         selected = {name: candidate_frames[name] for name in details}
         result['witnesses'] = _write_witnesses(output,angle,selected,plan)
@@ -366,7 +388,8 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
         raise ValueError('Exposure audit needs explicit finite --yaw angles')
     yaws = tuple(dict.fromkeys((yaw+180)%360-180 for yaw in yaw_degrees))
     root, _, target = _build(project,revision)
-    scene = json.loads(read_text(target/'model-scene.json'))
+    model_scene_path = target/'model-scene.json'
+    scene = json.loads(read_text(model_scene_path))
     manifest = json.loads(read_text(target/'character.json'))
     outfits = scene.get('outfitScenes') or manifest.get('outfits',{})
     default = scene.get('defaultOutfit') or manifest.get('defaultOutfit') or scene.get('outfitId') or next(iter(outfits),None)
@@ -380,10 +403,12 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
         if len(relative.parts) > 2 and relative.parts[0] == 'appearances':
             source_target = target.joinpath(*relative.parts[:2])
         if chosen != default:
-            scene = json.loads(read_text(target/relative))
+            model_scene_path = target/relative
+            scene = json.loads(read_text(model_scene_path))
     resource_base = motion_path = None
     if performance := scene.get('performances',{}).get(action_id):
-        scene = json.loads(read_text(target/performance['sceneURL']))
+        model_scene_path = target/performance['sceneURL']
+        scene = json.loads(read_text(model_scene_path))
         if scene.get('sceneResourceBase') != 'package-root':
             resource_base = performance['sceneURL']
         motion_path = performance.get('motionURL')
@@ -413,7 +438,9 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
                 raise ValueError('Invalid transparent coverage capability in exposure plan')
             source = _check_source(source_target,action_id,plan)
             front_hits = Counter()
-            angles, audit = _analyze(receive,plan,yaws,destination,front_hits=front_hits)
+            coverage_collector = _CoverageDiagnosisCollector()
+            angles, audit = _analyze(receive,plan,yaws,destination,front_hits=front_hits,
+                                     diagnostics=coverage_collector, scene=scene)
         material_counts = Counter()
         for angle in angles:
             material_counts.update(angle['materialPixels'] or {})
@@ -444,6 +471,9 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
                       labelEncoding=('rgb20-face-plus-one-bit20-side-bit21-state' if plan['hasMaterialIds']
                           else 'rgb24-le-plus-one' if plan['hasFaceIds'] else None),
                       elapsedMs=round((monotonic()-began)*1000))
+        result['coverageDiagnosis'] = coverage_collector.summary(
+            scene_sha=sha256(model_scene_path), preview_sha=result['previewSha256'],
+            material_ids=plan['hasMaterialIds'], rejected_faces=plan.get('hasTransparentCoverage', False))
         if not performance:
             from .reference_views import record_reference_view_plan
             back_pixels = sum(row['pixels'] for angle in angles for row in angle['materialByOwner']

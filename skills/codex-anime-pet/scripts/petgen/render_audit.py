@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .coverage_diagnostics import CoverageRays, diagnose_transparent_coverage
 from .deployment import _build, PreviewHandler, preview_server
 from .project import sha256, write_json
 from .video_preview import ALPHA_FRAME_SIZE, _browser_path, _stop
@@ -459,6 +460,91 @@ def _capture_samples(target, outfit, action_id, yaws, count, times, destination,
     return state['plan']
 
 
+def _render_coverage_inputs(scene, owners):
+    def flags(name):
+        values = np.asarray(scene.get(name, np.zeros(len(owners), bool)), dtype=bool)
+        if values.shape != owners.shape:
+            raise ValueError('Material registration table does not match the captured mesh')
+        return values
+
+    front = flags('known_faces') & flags('semantic_known_faces')
+    back = flags('backKnownFaces') & (owners > 0)
+    registered = np.where(np.stack((front, back)), 'compiled', '')
+    inferred = np.stack((flags('inferredMaterialAvailable'), flags('inferredBackMaterialAvailable')))
+    proxy_range = (scene.get('frontBackgroundFill') or {}).get('faces')
+    return registered, inferred, proxy_range
+
+
+def _render_coverage_diagnosis(rgba, owners, visible_ids, facing, unbound, raw, inputs):
+    registered, inferred, proxy_range = inputs
+    if raw is None:
+        rejected = np.full(rgba.shape[:2], -1, dtype=np.int32)
+        rejected_back = np.zeros(rgba.shape[:2], dtype=bool)
+    else:
+        codes = np.frombuffer(raw, np.uint8).reshape(rgba.shape)
+        rejected = (codes[..., :3].astype(np.int32) @ [1,256,65536]) - 1
+        rejected_back = (codes[..., 3] & 64) != 0
+    if facing is None:
+        ids, back = rejected, rejected_back
+    else:
+        visible = (visible_ids >= 0) & (rgba[..., 3] > 16)
+        ids = np.where(visible, visible_ids, rejected)
+        back = np.where(visible, facing != 0, rejected_back)
+    proxy = None
+    if proxy_range is not None:
+        lo, hi = proxy_range
+        proxy = (ids >= lo) & (ids < hi)
+        ids = np.where(proxy, -1, ids)
+    report, _, _, _ = diagnose_transparent_coverage(
+        rgba, CoverageRays(ids, back), owners, registered, inferred, proxy=proxy, unbound=unbound)
+    return report
+
+
+class _CoverageDiagnosisCollector:
+    _NEXT_EVIDENCE = {
+        'visibleUnboundColor': 'registered-visible-source-of-the-same-part',
+        'unregisteredBackSurface': 'visible-registered-backing-and-matching-posed-shape',
+        'activeSurfaceLowCoverage': 'independent-posed-shape-and-alpha-rejection',
+    }
+
+    def __init__(self):
+        self.totals = Counter()
+        self.regions = {}
+        self.captures = 0
+
+    def record(self, diagnosis, yaw, time_ms, source_clock, witnesses):
+        self.captures += 1
+        self.totals.update(diagnosis['pixelCounts'])
+        peaks = []
+        for part in diagnosis['byPart']:
+            kind = part['classification']
+            if kind not in self._NEXT_EVIDENCE:
+                continue
+            key = kind, part['side'], part['owner'], part['sourceEvidence']
+            row = self.regions.setdefault(key, dict(
+                classification=kind, side=part['side'], owner=part['owner'],
+                sourceEvidence=part['sourceEvidence'], pixels=0, affectedCaptures=0, peak={},
+                nextEvidence=self._NEXT_EVIDENCE[kind]))
+            row['pixels'] += part['pixels']
+            row['affectedCaptures'] += 1
+            if part['pixels'] > row['peak'].get('pixels', 0):
+                peaks.append((row, part))
+        if peaks:
+            material = witnesses()
+            for row, part in peaks:
+                row['peak'] = dict(pixels=part['pixels'], box=part['box'], yaw=yaw,
+                                   timeMs=time_ms, sourceClock=source_clock, witnesses=material)
+
+    def summary(self, *, scene_sha, preview_sha, material_ids, rejected_faces):
+        return dict(schema='petgen-coverage-diagnostics-v1', status='sampled' if self.captures else 'unavailable',
+                    observedCaptures=self.captures,
+                    modelSceneSha256=scene_sha, previewSha256=preview_sha,
+                    evidence=dict(renderedMaterialIds=material_ids, rejectedFaceIds=rejected_faces,
+                                  unoccludedGeometryPass=False, independentPosedShape=False),
+                    pixelCounts=dict(self.totals), automaticRepairPixels=0,
+                    regions=sorted(self.regions.values(), key=lambda row: -row['pixels']))
+
+
 def audit_appearance(project, revision, *, outfit=None, action_id='idle', output=None,
                      yaw_degrees=None, samples=9, time_ms=None, browser=None):
     """Capture a finite review of detached visible pieces using the frozen preview."""
@@ -477,7 +563,8 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         times = tuple(sorted(set(times)))
 
     root, _, target = _build(project, revision)
-    scene = json.loads(read_text(target/'model-scene.json'))
+    scene_path = target/'model-scene.json'
+    scene = json.loads(read_text(scene_path))
     manifest = json.loads(read_text(target/'character.json'))
     outfits = scene.get('outfitScenes') or manifest.get('outfits', {})
     default = scene.get('defaultOutfit') or manifest.get('defaultOutfit') or scene.get('outfitId') or next(iter(outfits), None)
@@ -485,10 +572,12 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
     if chosen is None or chosen not in (outfits or {default: None}):
         raise ValueError('Unknown audit outfit: '+str(chosen))
     if chosen != default and isinstance(outfits.get(chosen), str):
-        scene = json.loads(read_text(target/outfits[chosen]))
+        scene_path = target/outfits[chosen]
+        scene = json.loads(read_text(scene_path))
     resource_base = None
     if performance := scene.get('performances', {}).get(action_id):
-        scene = json.loads(read_text(target/performance['sceneURL']))
+        scene_path = target/performance['sceneURL']
+        scene = json.loads(read_text(scene_path))
         if scene.get('sceneResourceBase') != 'package-root':
             resource_base = performance['sceneURL']
     executable = _browser_path(browser)
@@ -517,12 +606,17 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         front_hits = Counter()
         back_pixels = 0
         owner_array = np.asarray(owners, dtype=np.int32)
+        coverage_samples = []
+        coverage_collector = _CoverageDiagnosisCollector()
+        coverage_available = bool(owners and (capture['hasMaterialIds'] or capture['hasTransparentCoverage']))
+        diagnostic_inputs = _render_coverage_inputs(scene, owner_array) if coverage_available else None
+
         def witnessed_frames():
             nonlocal back_pixels
             for i, _ in enumerate(capture['plan']):
                 with Image.open(native(destination/f'{i:04d}-rgba.png')) as picture:
                     rgba = np.asarray(picture.convert('RGBA'))
-                ids = None
+                ids = facing = failures = raw_coverage = None
                 if capture['hasFaceIds'] and owners:
                     suffix = 'material-ids' if capture['hasMaterialIds'] else 'ids'
                     with Image.open(native(destination/f'{i:04d}-{suffix}.png')) as labels:
@@ -561,8 +655,12 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                 if capture['hasTransparentCoverage']:
                     path = destination/f'{i:04d}-coverage-rgba8'
                     with open_path(path, 'rb') as source:
-                        counts, grouped = _transparent_sample(rgba, source.read(), owner_array)
+                        raw_coverage = source.read()
+                    counts, grouped = _transparent_sample(rgba, raw_coverage, owner_array)
                     transparent_samples.append((counts, grouped, path))
+                if diagnostic_inputs is not None:
+                    coverage_samples.append(_render_coverage_diagnosis(
+                        rgba, owner_array, ids, facing, failures, raw_coverage, diagnostic_inputs))
                 yield RenderedSample(str(i), rgba, ids)
 
         audit = audit_rendered_components(witnessed_frames(), owners, protected_faces=palms,
@@ -582,6 +680,17 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                                                      witnessSha256=sha256(witness))
             if capture['hasFaceIds'] and owners:
                 sample['faceIds'] = f'{i:04d}-ids.png'
+            if coverage_samples:
+                diagnosis = coverage_samples[i]
+                files = [sample['rgba']]
+                if capture['hasMaterialIds']:
+                    files.append(sample['materialIds'])
+                if transparent_samples:
+                    files.append(sample['transparentCoverage']['witness'])
+                diagnosis['witnesses'] = [dict(path=name, sha256=sha256(destination/name)) for name in files]
+                sample['coverageDiagnosis'] = diagnosis
+                coverage_collector.record(diagnosis, sample['yaw'], sample['timeMs'],
+                                          sample['sourceClock'], lambda: diagnosis['witnesses'])
         result["sampleCoverageComplete"] = audit.pop("coverageComplete")
         result.update(audit)
         detached_status = result['status']
@@ -620,6 +729,9 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
             transparent_totals, transparent_groups,
             sum(bool(counts['confirmedInteriorMatte']) for counts, _, _ in transparent_samples),
             len(transparent_samples))
+        result['coverageDiagnosis'] = coverage_collector.summary(
+            scene_sha=sha256(scene_path), preview_sha=result['previewSha256'],
+            material_ids=capture['hasMaterialIds'], rejected_faces=capture['hasTransparentCoverage'])
         result['materialCoverage'] = dict(status=material_status)
         result['detachedComponents'] = dict(status='fail' if detached_status == 'review_required' else detached_status)
         if material_status == 'fail':
