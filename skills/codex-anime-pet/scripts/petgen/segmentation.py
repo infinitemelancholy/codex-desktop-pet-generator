@@ -279,28 +279,40 @@ def segment_project(directory, image_id, descriptor_path, output, *,
     if destination.suffix != ".npy":
         raise ValueError("Choose an .npy path for --output")
     report_path, review_path = destination.with_suffix(".json"), destination.with_suffix(".png")
-    outputs = (destination, report_path, review_path)
-    if any(exists(path) for path in outputs):
-        raise FileExistsError("Choose a new output basename for the NPY mask, JSON report and PNG review")
+    outputs = [destination, report_path, review_path]
 
-    with Image.open(native(root / source["path"])) as image:
-        rgba = np.array(image.convert("RGBA"), dtype=np.uint8)
+    with open_path(descriptor_path, "rb") as descriptor_file:
+        descriptor_bytes = descriptor_file.read()
+    with open_path(root / source["path"], "rb") as source_file:
+        with Image.open(source_file) as image:
+            descriptor = parse_descriptor(json.loads(descriptor_bytes.decode("utf-8")), image_size=image.size)
+            contact_prompts = descriptor.get("contactLayerSamPrompts", [])
+            if contact_prompts:
+                source_file.seek(0)
+                source_digest = hashlib.file_digest(source_file, "sha256").hexdigest()
+                if source_digest != source["sha256"]:
+                    raise ValueError("Source image SHA-256 differs from the imported reference")
+            rgba = np.array(image.convert("RGBA"), dtype=np.uint8)
     foreground = rgba[:, :, 3] > 0
     if not foreground.any():
         raise ValueError("Source has no visible alpha support")
-    with open_path(descriptor_path, "rb") as descriptor_file:
-        descriptor_bytes = descriptor_file.read()
-    descriptor = parse_descriptor(json.loads(descriptor_bytes.decode("utf-8")),
-                                  image_size=(rgba.shape[1], rgba.shape[0]))
+    if contact_prompts:
+        contact_path = destination.with_name(f"{destination.stem}-contact-layers.npz")
+        outputs.append(contact_path)
+    if any(exists(path) for path in outputs):
+        raise FileExistsError("Choose a new output basename for the segmentation artifacts")
     corrections, correction_report = None, {}
     if corrections_path is not None:
         corrections, correction_report = _load_owner_corrections(
             corrections_path, source["sha256"], descriptor["parts"], foreground)
-    prompts = [dict(name=prompt["id"], box=prompt["box"], points=prompt["points"],
-                    labels=prompt["labels"]) for prompt in descriptor["samPrompts"]]
+    base_prompts = descriptor["samPrompts"]
+    prompts = [dict(name=f"{prefix}:{prompt['id']}", box=prompt["box"], points=prompt["points"],
+                    labels=prompt["labels"])
+               for prefix, group in (("owner", base_prompts), ("contact", contact_prompts)) for prompt in group]
     segmenter = Sam2Segmenter(external_root=external_root, device=device)
     result = segmenter._segment_rgba(rgba, prompts, automatic=False, cutouts=False, refine=refine)
-    owners, review, counts, details = _compose_owners(rgba, descriptor["parts"], result["masks"], corrections)
+    base_masks = result["masks"][:len(base_prompts)]
+    owners, review, counts, details = _compose_owners(rgba, descriptor["parts"], base_masks, corrections)
     allowed_owners = [joint.get("owners") for joint in descriptor["rigDescriptor"]["joints"]]
     unbound = []
     if None not in allowed_owners:
@@ -328,16 +340,28 @@ def segment_project(directory, image_id, descriptor_path, output, *,
                       **counts, rigUnboundOwners=unbound, parts=details)
         if correction_report:
             report["corrections"] = correction_report
+        publications = [(mask_staged, destination), (review_staged, review_path)]
+        if contact_prompts:
+            contact_masks = result["masks"][len(base_prompts):]
+            layer_owners = np.array([prompt["owner"] for prompt in contact_prompts], dtype=np.int32)
+            layers = np.stack([record["mask"] & (owners == owner)
+                               for record, owner in zip(contact_masks, layer_owners, strict=True)])
+            contact_staged = stage / "contact-layers.npz"
+            with open_path(contact_staged, "wb") as contact_file:
+                np.savez_compressed(contact_file, owners=layer_owners, masks=layers)
+            report["frontContactLayer"] = dict(sourceSha256=source_digest, maskPath=contact_path.name,
+                                               maskSha256=sha256(contact_staged))
+            publications.append((contact_staged, contact_path))
         report_staged = stage / "report.json"
         write_json(report_staged, report)
+        publications.append((report_staged, report_path))
         with project_write_lock(destination.parent, lock_name=f".{destination.stem}.segment.lock",
                                 activity="this segmentation output"):
             if any(exists(path) for path in outputs):
-                raise FileExistsError("Choose a new output basename for the NPY mask, JSON report and PNG review")
+                raise FileExistsError("Choose a new output basename for the segmentation artifacts")
             published = []
             try:
-                for pending, final in ((mask_staged, destination), (review_staged, review_path),
-                                       (report_staged, report_path)):
+                for pending, final in publications:
                     replace(pending, final)
                     published.append(final)
             except OSError:

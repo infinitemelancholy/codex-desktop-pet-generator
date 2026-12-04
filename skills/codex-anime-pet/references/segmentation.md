@@ -41,6 +41,12 @@ for platform support and compatible PyTorch versions.
    positive integer `owner`, a normalized `box` in XYXY order, and at least one
    interior click in `positivePoints`. Add `negativePoints` where a nearby part
    may be picked up. Use the same descriptor for segmentation and build.
+   A hair part may contain `contactLayerPrompts` for bangs or side locks that
+   cross the hands. Each prompt uses the same `box`, `positivePoints` and
+   optional `negativePoints` coordinates. Identify the visible locks on this
+   character's source image. The segmenter keeps each mask separately in
+   `<output-stem>-contact-layers.npz` and records its source and file hashes
+   in the JSON report. The regular owner map still covers the whole hair part.
 3. Set `$project`, `$imageId` and `$descriptor` to the project folder, reference
    ID and semantic JSON file. Run the following from the skill directory. Use
    the same `--outfit` on both commands if the source belongs to a non-default

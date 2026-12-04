@@ -48,6 +48,26 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
     def pixel(point):
         return [point[0]*width-0.5, point[1]*height-0.5]
 
+    def sam_prompt(observation, label):
+        box = vector(observation.get('box'), 4, f'{label}.box', normalized_xy=False)
+        if (any(value < 0 or value > 1 for value in box)
+                or box[0] >= box[2] or box[1] >= box[3]):
+            raise ValueError(f'{label}.box requires normalized ordered xyxy')
+        positive = observation.get('positivePoints')
+        negative = observation.get('negativePoints', [])
+        if not isinstance(positive, list) or not positive or not isinstance(negative, list):
+            raise ValueError(f'{label} requires positivePoints and optional negativePoints lists')
+        positive = [vector(point, 2, f'{label}.positivePoints') for point in positive]
+        negative = [vector(point, 2, f'{label}.negativePoints') for point in negative]
+        if any(tuple(point) in {tuple(item) for item in positive} for point in negative):
+            raise ValueError(f'{label} has contradictory positive and negative points')
+        click_pixels = [pixel(point) for point in positive+negative]
+        click_pixels = [[min(width-1., max(0., x)), min(height-1., max(0., y))]
+                        for x, y in click_pixels]
+        pixel_box = [box[0]*width, box[1]*height, box[2]*width, box[3]*height]
+        prompt = dict(box=pixel_box, points=click_pixels, labels=[1]*len(positive)+[0]*len(negative))
+        return box, positive, negative, prompt
+
     parts = descriptor.get('parts')
     joints = descriptor.get('joints')
     if not isinstance(parts, list) or not parts:
@@ -55,6 +75,7 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
     if not isinstance(joints, list) or not joints:
         raise ValueError('Nonempty joints required')
     ids, owners, prompts, parsed_parts = set(), set(), [], []
+    contact_prompts = []
     for part in parts:
         if not isinstance(part, dict):
             raise ValueError('Each part must be an object')
@@ -66,30 +87,25 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
         for key in ('name', 'kind'):
             if not isinstance(part.get(key), str) or not part[key]:
                 raise ValueError(f'Part {identity} requires a nonempty {key}')
-        box = vector(part.get('box'), 4, f'{identity}.box', normalized_xy=False)
-        if (any(value < 0 or value > 1 for value in box)
-                or box[0] >= box[2] or box[1] >= box[3]):
-            raise ValueError(f'{identity}.box requires normalized ordered xyxy')
-        positive = part.get('positivePoints')
-        negative = part.get('negativePoints', [])
-        if not isinstance(positive, list) or not positive or not isinstance(negative, list):
-            raise ValueError(f'{identity} requires positivePoints and optional negativePoints lists')
-        positive = [vector(point, 2, f'{identity}.positivePoints') for point in positive]
-        negative = [vector(point, 2, f'{identity}.negativePoints') for point in negative]
-        if any(tuple(point) in {tuple(item) for item in positive} for point in negative):
-            raise ValueError(f'{identity} has contradictory positive and negative points')
-        click_pixels = [pixel(point) for point in positive+negative]
-        click_pixels = [[min(width-1., max(0., x)), min(height-1., max(0., y))]
-                        for x, y in click_pixels]
-        pixel_box = [box[0]*width, box[1]*height, box[2]*width, box[3]*height]
+        box, positive, negative, prompt = sam_prompt(part, identity)
         ids.add(identity)
         owners.add(owner)
         parsed = copy.deepcopy(part)
         parsed.update(box=box, positivePoints=positive, negativePoints=negative,
-                      boxPixels=pixel_box)
+                      boxPixels=prompt['box'])
         parsed_parts.append(parsed)
-        prompts.append(dict(id=identity, owner=owner, box=pixel_box,
-                            points=click_pixels, labels=[1]*len(positive)+[0]*len(negative)))
+        prompts.append(dict(id=identity, owner=owner, **prompt))
+        layers = part.get('contactLayerPrompts', [])
+        if not isinstance(layers, list):
+            raise ValueError(f'{identity}.contactLayerPrompts must be an array')
+        if layers and part['kind'] != 'hair':
+            raise ValueError(f'{identity}.contactLayerPrompts requires part kind hair')
+        for index, layer in enumerate(layers):
+            label = f'{identity}.contactLayerPrompts[{index}]'
+            if not isinstance(layer, dict):
+                raise ValueError(f'{label} must be an object')
+            _, _, _, layer_prompt = sam_prompt(layer, label)
+            contact_prompts.append(dict(id=label, owner=owner, **layer_prompt))
 
     part_by_id = {part['id']: part for part in parsed_parts}
     occupied_rows = {}
@@ -164,6 +180,8 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
                   coordinateConvention='normalized-image-edges; pixel-centers=n*size-0.5; SAM-clicks-clamped',
                   observationSource='Codex-session-semantic-observation',
                   segmentationPerformed=False, masksRequired=True)
+    if contact_prompts:
+        result['contactLayerSamPrompts'] = contact_prompts
     for key in ('features', 'occlusion'):
         if key in descriptor:
             result[key] = copy.deepcopy(descriptor[key])
