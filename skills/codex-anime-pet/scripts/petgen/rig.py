@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def build_rig(mesh, descriptor, *, influences=4):
+def build_rig(mesh, descriptor, *, influences=4, projected_owners=None):
     """Build a rig from joints [{name,parent,position:[x,y,z],owners?:[id]}].
 
     Positions are normalized by image width,height,min(width,height); x/y map
@@ -37,6 +37,11 @@ def build_rig(mesh, descriptor, *, influences=4):
     if np.any(lengths[children] <= 1e-10):
         raise ValueError('Every bone requires a nonzero rest length')
     points = mesh['positions']
+    eligible_owners = mesh['vertex_owners']
+    if projected_owners is not None:
+        from .skin_binding import local_owner_correction
+        candidate = dict(joint_rest=rest, joint_parents=parents)
+        eligible_owners = local_owner_correction(mesh, candidate, joints, projected_owners)
     distances = np.full((len(points), len(joints)), np.inf)
     for index, joint in enumerate(joints):
         start = rest[parents[index]] if parents[index] >= 0 else rest[index]
@@ -47,7 +52,7 @@ def build_rig(mesh, descriptor, *, influences=4):
         distance = np.linalg.norm(points-closest, axis=1)
         allowed = joint.get('owners')
         if allowed is not None:
-            distance[~np.isin(mesh['vertex_owners'], allowed)] = np.inf
+            distance[~np.isin(eligible_owners, allowed)] = np.inf
         distances[:, index] = distance
     if np.any(~np.isfinite(distances).any(axis=1)):
         raise ValueError('Every vertex owner needs at least one eligible joint')

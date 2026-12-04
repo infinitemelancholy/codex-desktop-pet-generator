@@ -93,6 +93,19 @@ triangle reached within that distance along the face adjacency graph.
 The material report counts extended faces and texels separately. Zero
 retains the original diagnostic material for these gaps.
 
+For a registered multiview mesh, automatic skinning checks isolated islands
+whose assigned part lies far outside its area in the canonical owner map.
+A neighboring vertex and face must both support the same replacement part.
+Existing artist binding specifications take precedence.
+
+An author can articulate a root-bound foot with `footSkinBindings`. Map its
+numeric owner ID as a string to `{"chain":["leftHip","leftKnee","leftAnkle"],"distalWeight":0.35}`,
+using the character's actual joint names and a strength selected in motion.
+The joints must be successive parent and child. The binding follows the
+connected, painted foot surface and preserves its attachment to other parts.
+A frozen model retains the resulting weights. Rebuild the registered views
+to change this setting.
+
 To smooth skin weights locally, specify `bindingWeightRegions` as pairs
 of lower and upper XYZ corners, normalized in the same rest coordinates
 as joint positions. Vertices outside the boxes provide fixed boundary

@@ -181,17 +181,33 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         mesh[key] = facial_binding[key]
     rig_descriptor = {**descriptor["rigDescriptor"],
                       **{key: raw_descriptor[key] for key in ("sewnOwnerPairs", "sewnTransitionRings", "ownerJointWeights", "ownerWeightProfiles", "ownerWeightBands", "bindingUnknownWeightContinuation", "bindingWeightRegions", "unknownWeightRegions") if key in raw_descriptor}}
+    foot_bindings = raw_descriptor.get('footSkinBindings')
+    if 'footSkinBindings' in raw_descriptor and not isinstance(foot_bindings, dict):
+        raise ValueError('footSkinBindings requires a map of foot owners')
     if frozen_model is not None:
+        saved_foot_bindings = frozen_header.get('footSkinBindings')
+        if foot_bindings is not None and foot_bindings != saved_foot_bindings:
+            raise ValueError('A changed footSkinBindings recipe requires rebuilding with --views')
+        foot_bindings = saved_foot_bindings
         rig = {key: mesh[key] for key in ('joint_names', 'joint_parents', 'joint_rest', 'joint_offsets',
                                          'bone_lengths', 'skin_joints', 'skin_weights')}
     elif view_report:
         binding_mesh = dict(mesh, positions=mesh['binding_positions'],
                             source_uv=mesh['binding_positions'][:, :2],
                             vertex_owners=mesh['binding_vertex_owners'], triangles=mesh['binding_triangles'])
-        rig = build_rig(binding_mesh, rig_descriptor)
+        explicit_binding = ('sewnOwnerPairs', 'ownerJointWeights', 'ownerWeightProfiles', 'ownerWeightBands',
+                            'bindingUnknownWeightContinuation', 'bindingWeightRegions', 'unknownWeightRegions',
+                            'surfacePartBindings', 'materialSkinSeams', 'footSkinBindings')
+        automatic_binding = not any(field in raw_descriptor for field in explicit_binding)
+        rig = build_rig(binding_mesh, rig_descriptor, projected_owners=owners if automatic_binding else None)
+        if foot_bindings is not None:
+            from .leg_binding import bind_foot_interiors
+            rig = bind_foot_interiors(binding_mesh, rig, foot_bindings)
         for key in ('skin_joints', 'skin_weights'):
             rig[key] = rig[key][mesh['shared_grid_ids']]
     else:
+        if foot_bindings is not None:
+            raise ValueError('footSkinBindings requires a registered multiview mesh')
         rig = build_rig(mesh, rig_descriptor)
     surface_part_bindings = 'surfacePartBindings' in raw_descriptor
     if surface_part_bindings:
@@ -485,6 +501,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                           metadata=dict(geometryKind=frozen_header['geometryKind'] if frozen_header else view_report['geometryKind'] if view_report else "owner-split-compact-front", geometryInterpolationApproximate=True,
                                         sourceSha256=source["sha256"], sourceReference=image_id, outfitId=outfit_id,
                                         hiddenGeometry="unknown-unsupplied", completeModelPassed=False,
+                                        **({'footSkinBindings': foot_bindings} if foot_bindings else {}),
                                         **({'registeredSurfaceAlpha': alpha_registration} if alpha_registration else {})))
         texture = target / "textures" / "source.png"
         texture.parent.mkdir()
