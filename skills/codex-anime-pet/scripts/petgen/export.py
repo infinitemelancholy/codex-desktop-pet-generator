@@ -9,13 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import zipfile
 
-from .windows_paths import native, plain, read_text, resolve
+from .windows_paths import exists, is_file, makedirs, native, open_path, plain, read_text, replace, resolve, walk_files, write_text
 
 
 RUNTIME_FILES = (
@@ -50,10 +49,10 @@ def _relative(value, label):
 
 def _file(root, relative):
     path = root / relative
-    if not path.resolve().is_relative_to(root) or not path.is_file():
+    if not resolve(path).is_relative_to(root) or not is_file(path):
         raise ValueError(f'Missing or escaping package file: {relative}')
     # A copied bundle must not retain links to the original machine.
-    if any(parent.is_symlink() for parent in (path, *path.parents) if parent != root):
+    if any(Path(native(parent)).is_symlink() for parent in (path, *path.parents) if parent != root):
         raise ValueError(f'Package file cannot traverse a symbolic link: {relative}')
     return path
 
@@ -136,7 +135,7 @@ def _validate_scene_resources(scene, relative, resource_base, resources):
 def validate_package_cast(root, character):
     if character.get('guestPerformances'):
         raise ValueError('Choose frozen single-character outfit builds for assembly and export')
-    root = Path(native(resolve(root), force=True))
+    root = resolve(root)
     character_id = character['characterId']
     resources = {item['path']: item['sha256'] for item in character['resources']}
     outfit_scenes = character.get('outfitScenes', {})
@@ -288,20 +287,22 @@ def export_codex(package_root, output_root, runtime_root, host_id):
     omitted runtimeKind retains the legacy runtime's compatibility file set.
     output_root and its sibling output_root.name + '.zip' must not exist.
     """
-    package_root = Path(native(resolve(package_root), force=True))
-    runtime_root = Path(native(resolve(runtime_root), force=True))
-    output_root = Path(native(Path(output_root).absolute(), force=True))
+    package_root = resolve(package_root)
+    runtime_root = resolve(runtime_root)
+    output_root = Path(plain(Path(output_root).absolute()))
     archive = output_root.with_name(output_root.name + '.zip')
     if not isinstance(host_id, str) or not host_id.strip():
         raise ValueError('An explicit Codex host pet ID is required')
-    if output_root.exists() or archive.exists():
+    if exists(output_root) or exists(archive):
         raise FileExistsError('Preserve the existing export; choose a new output directory')
-    if (output_root.resolve().is_relative_to(package_root)
-            or output_root.resolve().is_relative_to(runtime_root)
-            or package_root.is_relative_to(output_root.resolve())
-            or runtime_root.is_relative_to(output_root.resolve())):
+    resolved_output = resolve(output_root)
+    if (resolved_output.is_relative_to(package_root)
+            or resolved_output.is_relative_to(runtime_root)
+            or package_root.is_relative_to(resolved_output)
+            or runtime_root.is_relative_to(resolved_output)):
         raise ValueError('Export directory must be separate from package and runtime inputs')
-    character_bytes = _file(package_root, 'character.json').read_bytes()
+    with open_path(_file(package_root, 'character.json'), 'rb') as source:
+        character_bytes = source.read()
     character = json.loads(character_bytes)
     if not isinstance(character, dict) or character.get('schemaVersion') != 1:
         raise ValueError('character.json must have schemaVersion 1')
@@ -344,8 +345,11 @@ def export_codex(package_root, output_root, runtime_root, host_id):
     runtime_source = package_root if runtime_kind == 'local-model-v1' else runtime_root
     runtime_files = {name: _file(runtime_source, name) for name in required_runtime}
     runtime_files.update({name: _file(runtime_source, name) for name in optional_runtime
-                          if (runtime_source / name).exists()})
-    runtime_content = {name: path.read_bytes() for name, path in runtime_files.items()}
+                          if exists(runtime_source / name)})
+    runtime_content = {}
+    for name, path in runtime_files.items():
+        with open_path(path, 'rb') as source:
+            runtime_content[name] = source.read()
     support_frozen = False
     if runtime_kind == 'local-model-v1':
         runtime_hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in runtime_content.items()}
@@ -357,16 +361,17 @@ def export_codex(package_root, output_root, runtime_root, host_id):
             if character['runtimeSupportFiles'] != support:
                 raise ValueError('Frozen model runtimeSupportFiles differ from its packaged support bytes')
             support_frozen = True
-    output_root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='petgen-export-', dir=output_root.parent) as temporary:
-        stage = Path(temporary) / 'runtime'
-        stage.mkdir()
+    makedirs(output_root.parent, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='petgen-export-', dir=native(output_root.parent, force=True)) as temporary:
+        workspace = Path(plain(temporary))
+        stage = workspace / 'runtime'
+        makedirs(stage)
         inventory = {}
         for relative, (expected, source) in resources.items():
             target = stage / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
+            makedirs(target.parent, exist_ok=True)
             checksum = hashlib.sha256()
-            with source.open('rb') as incoming, target.open('wb') as outgoing:
+            with open_path(source, 'rb') as incoming, open_path(target, 'wb') as outgoing:
                 for block in iter(lambda: incoming.read(1024 * 1024), b''):
                     checksum.update(block)
                     outgoing.write(block)
@@ -377,12 +382,15 @@ def export_codex(package_root, output_root, runtime_root, host_id):
         validate_package_structure(stage, character, manifest)
         manifest['petId'] = host_id
         for relative, raw in runtime_content.items():
-            (stage / relative).write_bytes(raw)
+            with open_path(stage / relative, 'wb') as target:
+                target.write(raw)
             inventory[relative] = hashlib.sha256(raw).hexdigest()
-        (stage / 'character.json').write_bytes(character_bytes)
+        with open_path(stage / 'character.json', 'wb') as target:
+            target.write(character_bytes)
         inventory['character.json'] = hashlib.sha256(character_bytes).hexdigest()
         exported_manifest = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf8')
-        (stage / 'manifest.json').write_bytes(exported_manifest)
+        with open_path(stage / 'manifest.json', 'wb') as target:
+            target.write(exported_manifest)
         inventory['manifest.json'] = hashlib.sha256(exported_manifest).hexdigest()
         report = {
             'schemaVersion': 1, 'characterId': character['characterId'], 'runtimeKind': runtime_kind,
@@ -392,12 +400,11 @@ def export_codex(package_root, output_root, runtime_root, host_id):
             'visualAcceptanceEvaluated': False, 'nativeAcceptanceEvaluated': False,
             'installed': False,
         }
-        (stage / 'export-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')
-        staged_archive = Path(temporary) / 'runtime.zip'
-        with zipfile.ZipFile(staged_archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-            for path in sorted(stage.rglob('*')):
-                if path.is_file():
-                    bundle.write(path, path.relative_to(stage).as_posix())
-        os.replace(stage, output_root)
-        os.replace(staged_archive, archive)
-    return {'outputRoot': plain(output_root), 'archive': plain(archive), **report}
+        write_text(stage / 'export-report.json', json.dumps(report, ensure_ascii=False, indent=2))
+        staged_archive = workspace / 'runtime.zip'
+        with zipfile.ZipFile(native(staged_archive), 'w', zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(walk_files(stage)):
+                bundle.write(native(path), path.relative_to(stage).as_posix())
+        replace(stage, output_root)
+        replace(staged_archive, archive)
+    return {'outputRoot': str(output_root), 'archive': str(archive), **report}

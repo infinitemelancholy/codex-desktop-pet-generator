@@ -76,6 +76,7 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
         raise ValueError('Nonempty joints required')
     ids, owners, prompts, parsed_parts = set(), set(), [], []
     contact_prompts = []
+    strand_ids = set()
     for part in parts:
         if not isinstance(part, dict):
             raise ValueError('Each part must be an object')
@@ -95,6 +96,12 @@ def parse_descriptor(descriptor, *, image_size=None, owner_mask=None, source_alp
                       boxPixels=prompt['box'])
         parsed_parts.append(parsed)
         prompts.append(dict(id=identity, owner=owner, **prompt))
+        if 'strandId' in part:
+            strand_id = part['strandId']
+            if (part['kind'] != 'hair' or not isinstance(strand_id, str)
+                    or not strand_id.strip() or strand_id in strand_ids):
+                raise ValueError(f'{identity}.strandId must uniquely identify a visible hair strand')
+            strand_ids.add(strand_id)
         layers = part.get('contactLayerPrompts', [])
         if not isinstance(layers, list):
             raise ValueError(f'{identity}.contactLayerPrompts must be an array')

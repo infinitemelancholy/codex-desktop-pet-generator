@@ -47,6 +47,16 @@ for platform support and compatible PyTorch versions.
    character's source image. The segmenter keeps each mask separately in
    `<output-stem>-contact-layers.npz` and records its source and file hashes
    in the JSON report. The regular owner map still covers the whole hair part.
+   For a lock with a distinct silhouette in multiple views, give it its own
+   `kind: "hair"` part and the same `strandId` in each view where you can
+   identify it. For example, use `strandId: "left-side-curl"` for the same
+   curl seen from the front and a profile. Use a different ID for the other
+   side. Keep the segmentation report next to each view's NPY owner map.
+   The ordinary `build --views` uses the registered masks and cameras to fit
+   volume, attach its root to the existing head rig and bake secondary
+   motion on the current action clock. The build records the fitted faces and
+   moving vertex count in `hair-volume-report.json`. Broad hair masks,
+   ambiguous bindings and unsupported flat regions retain the original rig.
 3. Set `$project`, `$imageId` and `$descriptor` to the project folder, reference
    ID and semantic JSON file. Run the following from the skill directory. Use
    the same `--outfit` on both commands if the source belongs to a non-default

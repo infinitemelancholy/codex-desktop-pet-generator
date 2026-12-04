@@ -31,7 +31,7 @@ from .semantics import parse_descriptor
 from .support import solve_support
 from .surface_depth import bake_surface_depth
 from .transitions import DRAG_HOLD, DRAG_RELEASE
-from .windows_paths import is_dir, is_file, read_text, copyfile, makedirs, native, rename, remove_tree, replace, resolve
+from .windows_paths import is_dir, is_file, read_text, copyfile, makedirs, native, rename, remove_tree, replace, resolve, walk_files
 
 
 @contextmanager
@@ -192,6 +192,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         foot_bindings = saved_foot_bindings
         rig = {key: mesh[key] for key in ('joint_names', 'joint_parents', 'joint_rest', 'joint_offsets',
                                          'bone_lengths', 'skin_joints', 'skin_weights')}
+        if saved_hair := frozen_header.get('hairBinding'):
+            from .hair_binding import restore_source_rig
+            rig = restore_source_rig(mesh, rig, saved_hair)
+            if 'hairVolume' not in raw_descriptor:
+                raw_descriptor.setdefault('hairStrands', saved_hair['registration'])
     elif view_report:
         binding_mesh = dict(mesh, positions=mesh['binding_positions'],
                             source_uv=mesh['binding_positions'][:, :2],
@@ -497,11 +502,44 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             directional_paint['raisedArmBand'] = raised_binding
     revision = f'r{project["revision"]}-{uuid.uuid4().hex[:10]}'
     build_path = root / "builds" / revision
+    hair_rig, hair_tracks = rig, ()
+    hair_metadata, hair_arrays = {}, {}
+    hair_sources = set()
+    hair_recipe, hair_dependencies, hair_report = None, {}, None
+    hair_registration = raw_descriptor.get('hairStrands')
+    if 'hairVolume' in raw_descriptor and 'hairStrands' in raw_descriptor:
+        raise ValueError('Choose an automatic hair volume recipe or explicit hairStrands')
+    fill = raw_descriptor.get('frontBackgroundFill', {}).get('faces')
+    if 'hairVolume' in raw_descriptor:
+        if stream is not None:
+            raise ValueError('Hair volumes require a rig-clock build')
+        from .hair_layer_sources import load_hair_volumes
+        hair_registration, hair_recipe, hair_dependencies, hair_report = load_hair_volumes(
+            root, project, source, descriptor_path, raw_descriptor['hairVolume'], mesh, rig,
+            view_report=view_report, front_only_from=raw_descriptor.get('frontOnlyFacesFrom'),
+            protected_faces=range(*fill) if fill else ())
+    elif view_report is not None and stream is None and hair_registration is None:
+        from .hair_view_discovery import discover_hair_volumes
+        hair_registration, hair_recipe, hair_dependencies, hair_report = discover_hair_volumes(
+            root, project, source, view_specification, raw_descriptor['parts'], mesh, rig, view_report,
+            front_only_from=raw_descriptor.get('frontOnlyFacesFrom'),
+            protected_faces=range(*fill) if fill else ())
+    if hair_recipe is not None:
+        hair_sources = {view['referenceId'] for strand in hair_recipe['strands'] for view in strand['views']}
+    if hair_registration is not None:
+        if stream is not None:
+            raise ValueError('Hair strands require a rig-clock build')
+        from .hair_binding import freeze_source_rig, prepare_hair_strands
+        hair_rig, hair_tracks = prepare_hair_strands(mesh, rig, hair_registration,
+            front_only_from=raw_descriptor.get('frontOnlyFacesFrom'),
+            protected_faces=range(*fill) if fill else ())
+        hair_metadata['hairBinding'], hair_arrays = freeze_source_rig(rig, hair_rig, hair_registration)
     with _stage_build(root, revision, project) as (target, evidence):
-        header = save_npz(target / "models" / (outfit_id + ".npz"), {**mesh, **rig},
+        header = save_npz(target / "models" / (outfit_id + ".npz"), {**mesh, **hair_rig, **hair_arrays},
                           metadata=dict(geometryKind=frozen_header['geometryKind'] if frozen_header else view_report['geometryKind'] if view_report else "owner-split-compact-front", geometryInterpolationApproximate=True,
                                         sourceSha256=source["sha256"], sourceReference=image_id, outfitId=outfit_id,
                                         hiddenGeometry="unknown-unsupplied", completeModelPassed=False,
+                                        **hair_metadata,
                                         **({'footSkinBindings': foot_bindings} if foot_bindings else {}),
                                         **({'registeredSurfaceAlpha': alpha_registration} if alpha_registration else {})))
         texture = target / "textures" / "source.png"
@@ -736,7 +774,12 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             if 'transitionRecovery' in raw_descriptor:
                 _validate_transition_recovery(raw_descriptor['transitionRecovery'], motions)
                 motion_library['transitionRecovery'] = raw_descriptor['transitionRecovery']
+            if hair_tracks:
+                from .hair_binding import bake_hair_actions
+                residuals = bake_hair_actions(motions, hair_tracks)
+                write_json(evidence / 'hair-contact-residuals.json', residuals, compact=True)
             write_json(target / "motions.json", motion_library, compact=True)
+        rig = hair_rig
         rest_matrices = np.broadcast_to(np.eye(4), (len(rig["joint_names"]), 4, 4)).copy()
         rest_matrices[:, :3, 3] = rig["joint_rest"]
         scene = {key: mesh[key].tolist() for key in ("positions", "triangles", "uv", "known_faces", "vertex_owners", "face_owners", "semantic_known_faces")}
@@ -1048,6 +1091,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                                                       motion_library.get('transitionGround'))
             if fitted_bounds is not None:
                 scene.update(renderBounds=fitted_bounds, renderBoundsMode=RENDER_BOUNDS_MODE)
+        if hair_recipe is not None:
+            from .hair_layer_sources import freeze_hair_volumes
+            freeze_hair_volumes(target / 'recipe', hair_dependencies)
+            raw_descriptor['hairVolume'] = hair_recipe
+            write_json(target / 'hair-volume-report.json', {'strands': hair_report})
         write_json(target / "recipe" / "descriptor.json", raw_descriptor)
         np.save(target / "recipe" / "owners.npy", source_owners, allow_pickle=False)
         if material_evidence_refs:
@@ -1104,6 +1152,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             ids.update(item['referenceId'] for item in view_report.get('backMaterials', []))
             selected_sources = [item for item in project['references'] if item['id'] in ids]
             ledger['items']['model:'+outfit_id]['sourceHashes'] = {item['id']:item['sha256'] for item in selected_sources}
+        if hair_sources:
+            selected_ids = {item['id'] for item in selected_sources}
+            selected_sources.extend(item for item in project['references'] if item['id'] in hair_sources - selected_ids)
         if override_report:
             for action in override_report['motionOverrideReport']:
                 ledger['items']['action:'+outfit_id+':'+action['actionId']]['observationSha256'] = action['observationSha256']
@@ -1140,8 +1191,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             manifest['assets']['position-stream'] = scene['positionStreamURL']
             manifest['positionStreamSha256'] = scene['positionStreamSha256']
         write_json(target / "runtime" / "manifest.json", manifest)
-        resource_paths = [path for path in target.rglob("*")
-                          if path.is_file() and path.name not in runtime_names
+        resource_paths = [path for path in walk_files(target)
+                          if path.name not in runtime_names
                           and '__pycache__' not in path.relative_to(target).parts
                           and path.suffix not in ('.pyc', '.pyo')]
         package = dict(schemaVersion=1, runtimeKind="local-model-v1", characterId=source["characterId"], displayName=project["displayName"],

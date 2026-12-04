@@ -244,6 +244,8 @@ def _compose_owners(rgba, parts, masks, corrections=None):
                       overlayColor="#%02x%02x%02x" % colors[owner], modelScore=record["score"],
                       predictedPixels=record["area"], assignedPixels=int((owners == owner).sum()),
                       overlapPixels=int((record["mask"] & overlap).sum()))
+        if "strandId" in part:
+            detail["strandId"] = part["strandId"]
         if "seedCandidate" in record:
             detail.update(seedCandidate=record["seedCandidate"], seedModelScore=record["seedModelScore"])
         if corrections is not None:

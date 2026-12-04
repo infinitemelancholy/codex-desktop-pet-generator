@@ -563,6 +563,31 @@ selected outfit's standing mesh, rig and material resources. Its poses, motion
 and expression timelines can differ. Previously authored duet packages remain
 available for historical preview and rollback.
 
+## Hair movement from registered views
+
+For a character with individually visible locks, use the same `strandId`
+on each matching `kind: "hair"` part during segmentation. Keep the signed
+segmentation report alongside every owner map named by `--views`. Local
+owner numbers may differ when the views declare an `ownersRemap`.
+
+The build uses the canonical source and an independently angled source to
+locate each visible lock on the mesh. It estimates the guide and thickness
+from the observed volume, preserves shared joints at its boundary and bakes
+fixed-length guide bones into the original action clock. Motion cuts reset
+the guide. A compatible loop uses a repeating spring trajectory. The source
+clocks, other bones and texture coordinates carry through the build.
+
+An individually prepared matte can also be supplied in `hairVolume` with
+schema `petgen-hair-volume-v1`. Each item in `strands` gives its `name`,
+existing `rootJoint`, mesh `owner` and `views`, with the canonical image
+first. Each view specifies `referenceId`, `sourceSha256`, `chartIndex`,
+`maskPath` and `maskSha256`. Use a binary grayscale PNG, or a segmented
+NPY with its integer `maskOwner`. For a cropped matte, `sourceRect` gives
+its half-open bounds in original image pixels. Image-backed builds use the
+cameras supplied to `--views`. The build records fitted and skipped strands
+in `hair-volume-report.json` and freezes the sources, masks and camera
+projections in the package for later `--model` builds.
+
 ## Binding weights on reconstructed surfaces
 
 Set `bindingUnknownWeightContinuation` to `"edge-aware"` in a build descriptor

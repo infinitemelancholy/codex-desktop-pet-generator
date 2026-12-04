@@ -218,6 +218,9 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
                              "surface, draw the named part in isolation, including its opening, reverse face, seams and "
                              "transparent cutouts. Keep each source view or inner material on a separate image."),
         "semantics": ("Inspect the actual reference. Describe semantic part masks, joint hierarchy and accessory chains. "
+                      "When a hanging lock is identifiable in multiple views of this outfit, give it a separate hair "
+                      "part and the same strandId in those views. Give distinct front bangs that can cross the hand "
+                      "their own contactLayerPrompts. Keep hair ornaments with their visible part. "
                       "For joints on a clearly visible, separately segmented part, reuse a part-relative position "
                       "{part: partId, at: [fractionAcrossRow, fractionDownPart, normalizedDepth]}. "
                       "Use reviewed image-space XYZ for hidden joints or parts without a clear cross-section. "
