@@ -27,22 +27,63 @@ from .rig import rotation_between, two_bone_ik
 from .surface_depth import rasterize_nearest_depth
 
 
-def projected_hand_visibility(points, head_depth, projection_scale, projection_offset):
+def _projected_depth_order(flat, projected, pixel, covered, head_depth, projection_scale):
+    """Compare the nearest covered raster cell using its observed local footprint."""
+    height, width = head_depth.shape
+    ids = np.flatnonzero(covered)
+    result = np.zeros(len(flat), dtype=bool)
+    if not len(ids):
+        return result
+
+    x, y = pixel[ids].T
+    depth = head_depth[y, x].astype(float, copy=False)
+    center = projected[ids]
+    lo = np.floor(center).astype(int)
+    local = center - lo
+    footprint = lo[:, None] + [[0, 0], [1, 0], [0, 1], [1, 1]]
+    sx, sy = footprint.clip([0, 0], [width - 1, height - 1]).transpose(2, 0, 1)
+    samples = head_depth[sy, sx]
+    can_interpolate = np.isfinite(samples).all(axis=1)
+    can_interpolate &= (footprint == np.stack((sx, sy), axis=-1)).all(axis=(1, 2))
+
+    # The renderer maps model Z to window depth with a slope of -1/(8*extent).
+    # Convert one representable depth step near zero model Z to model units.
+    image_extent = np.max(np.array([width, height]) / np.abs(projection_scale))
+    window_range = 8 * image_extent
+    precision = np.spacing(np.float32(.5)) * window_range
+    inside = np.flatnonzero(can_interpolate)
+    a, b, c, d = samples[inside].T
+    # A discontinuity may cross surfaces, so keep the nearest observed depth.
+    planar = np.abs((d - c) - (b - a)) <= 4 * precision
+    smooth = inside[planar]
+    fx, fy = local[smooth].T
+    depth[smooth] = a[planar] + (b[planar] - a[planar]) * fx + (c[planar] - a[planar]) * fy
+    result[ids] = flat[ids, 2] > depth + precision
+    return result
+
+
+def projected_hand_visibility(points, head_depth, projection_scale, projection_offset, *, raster_depth=False):
     """Return the fractions of hand samples outside and unobscured by the head.
 
     XY projects by componentwise scale plus offset. Larger Z is nearer the
     camera. The depth raster uses negative infinity outside the silhouette.
-    Out-of-frame samples count as hidden.
+    Out-of-frame samples count as hidden. Automatic binding may use the
+    projected raster footprint and renderer depth precision.
     """
     layout = points.shape[:-1]
     flat = points.reshape(-1, 3)
     height, width = head_depth.shape
-    pixel = np.rint(flat[:, :2] * projection_scale + projection_offset).astype(int)
+    projected = flat[:, :2] * projection_scale + projection_offset
+    pixel = np.rint(projected).astype(int)
     clipped = pixel.clip([0, 0], [width - 1, height - 1])
     in_frame = np.all(pixel == clipped, axis=1)
     depth = head_depth[clipped[:, 1], clipped[:, 0]]
     outside = in_frame & np.isneginf(depth)
-    visible = in_frame & (outside | (flat[:, 2] > depth + 6.))
+    if raster_depth:
+        visible = outside | _projected_depth_order(
+            flat, projected, clipped, in_frame & np.isfinite(depth), head_depth, projection_scale)
+    else:
+        visible = in_frame & (outside | (flat[:, 2] > depth + 6.))
     return outside.reshape(layout).mean(axis=-1), visible.reshape(layout).mean(axis=-1)
 
 
@@ -62,7 +103,7 @@ def _yaw_projector(yaw_degrees, image_size):
 def fit_wrist_clearance(shoulder, elbow, wrist, lengths, hand_offsets, head_depth, *,
                         projection_scale, projection_offset, outward_sign, face_xy,
                         minimum_side_margin, maximum_below_face, previous_offset=None,
-                        oblique_views=()):
+                        oblique_views=(), raster_depth=False):
     """Find a reachable wrist correction for one source-approved outward gesture.
 
     Positions and offsets are in the target pose coordinates. hand_offsets
@@ -102,12 +143,12 @@ def fit_wrist_clearance(shoulder, elbow, wrist, lengths, hand_offsets, head_dept
             raise ValueError('Previous wrist correction must be finite XYZ')
 
     def visibility(points):
-        return projected_hand_visibility(points, depth, projection_scale, projection_offset)
+        return projected_hand_visibility(points, depth, projection_scale, projection_offset, raster_depth=raster_depth)
 
     original_hand = (wrist + hand_offsets)[None]
     before = tuple(float(fraction[0]) for fraction in visibility(original_hand))
     before_views = np.array([before[1], *(
-        projected_hand_visibility(project(original_hand), raster, projection_scale, projection_offset)[1][0]
+        projected_hand_visibility(project(original_hand), raster, projection_scale, projection_offset, raster_depth=raster_depth)[1][0]
         for project, raster in oblique_views)])
     clearance = before_views.min()
     if clearance >= .64:
@@ -136,7 +177,7 @@ def fit_wrist_clearance(shoulder, elbow, wrist, lengths, hand_offsets, head_dept
     allowed = np.arange(len(candidates))
     if oblique_views:
         visible_views = np.stack([visible, *(
-            projected_hand_visibility(project(posed_hands), raster, projection_scale, projection_offset)[1]
+            projected_hand_visibility(project(posed_hands), raster, projection_scale, projection_offset, raster_depth=raster_depth)[1]
             for project, raster in oblique_views)])
         worst_view = visible_views.min(axis=0)
         improved = worst_view >= max(.60, clearance + .15)
@@ -245,7 +286,7 @@ def _limit_gesture_offsets(offsets, times_ms, max_speed):
         offsets[i] = start + delta * min(1., available / max(np.linalg.norm(delta), 1e-12))
 
 
-def compile_source_pose_corrections(model, clip, observations, spec, *, head_depth_at=None):
+def compile_source_pose_corrections(model, clip, observations, spec, *, head_depth_at=None, raster_depth=False):
     """Return retarget recipe pose corrections and per-source-frame fit evidence.
 
     The spec binds two arm chains and source landmarks, source actor segments,
@@ -255,6 +296,7 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
     receives the source frame ID and posed joint matrices and returns a raster
     in the same projection. A depth of negative infinity denotes empty pixels.
     Configured additional yaw views always use the same frozen skinned head.
+    Use raster_depth for a binding derived from registered character art.
     """
     frames, names = clip['frames'], model['joint_names'].tolist()
     arms = spec['arms']
@@ -301,6 +343,7 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
             pixels[:, :2] = pixels[:, :2] * scale + offset
             return rasterize_nearest_depth(pixels, triangles, width, height)
 
+    raster_depth = raster_depth and head_depth_at is None
     eligible, protected, cuts = _source_constraints(frames, observations, spec)
     world = np.asarray([row['jointMatrices'] for row in frames]).reshape(len(frames), len(names), 4, 4)
     world = world.transpose(0, 1, 3, 2)
@@ -308,7 +351,7 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
         result = []
         for yaw, (project, depth) in zip(yaw_degrees, views, strict=True):
             fractions = [
-                [float(x[0]) for x in projected_hand_visibility(project(points)[None], depth, scale, offset)]
+                [float(x[0]) for x in projected_hand_visibility(project(points)[None], depth, scale, offset, raster_depth=raster_depth)]
                 for points in (before, after)]
             result.append(dict(yawDegrees=yaw, before=fractions[0], after=fractions[1]))
         return result
@@ -336,7 +379,7 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
                 *matrix[chain, :3, 3], lengths[side], hand, depth, projection_scale=scale,
                 projection_offset=offset, outward_sign=arm['outwardSign'], face_xy=face[:2],
                 minimum_side_margin=arm['minimumSideMargin'], maximum_below_face=arm['maximumBelowFace'],
-                previous_offset=previous, oblique_views=oblique)
+                previous_offset=previous, oblique_views=oblique, raster_depth=raster_depth)
             changes[index, side] = delta
             audit_entry = dict(index=int(index), side=int(side), before=before, after=after, delta=delta.tolist())
             if oblique:
@@ -391,8 +434,8 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
         points = np.array([two_bone_ik(shoulder, wrist + delta, *lengths[side], elbow)[1]
                            for delta in candidates])
         posed_hands = points[:, None] + hands[side] @ matrix[c, :3, :3].T
-        scores = np.stack([projected_hand_visibility(posed_hands, depth, scale, offset)[1], *(
-            projected_hand_visibility(project(posed_hands), raster, scale, offset)[1]
+        scores = np.stack([projected_hand_visibility(posed_hands, depth, scale, offset, raster_depth=raster_depth)[1], *(
+            projected_hand_visibility(project(posed_hands), raster, scale, offset, raster_depth=raster_depth)[1]
             for project, raster in oblique)])
         retained = (scores >= np.minimum(baseline, .64)[:, None] - .025).all(axis=0)
         worst = scores.min(axis=0)
@@ -427,8 +470,8 @@ def compile_source_pose_corrections(model, clip, observations, spec, *, head_dep
             if index in depths:
                 hand = hands[side] @ world_rotation[c].T
                 depth, oblique = depths[index]
-                before = projected_hand_visibility((wrist + hand)[None], depth, scale, offset)
-                after = projected_hand_visibility((wrist_target + hand)[None], depth, scale, offset)
+                before = projected_hand_visibility((wrist + hand)[None], depth, scale, offset, raster_depth=raster_depth)
+                after = projected_hand_visibility((wrist_target + hand)[None], depth, scale, offset, raster_depth=raster_depth)
                 evidence = dict(wrist=wrist_target.tolist(), inferredBefore=[float(value[0]) for value in before],
                                 inferredAfter=[float(value[0]) for value in after])
                 if oblique:

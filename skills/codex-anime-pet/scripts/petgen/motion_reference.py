@@ -1431,7 +1431,9 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 apply_hand_targets(solved, rig, request['faceRelativeHands'])
             wrist_counts = {}
             if wrist_spec is not None:
-                corrections, audit = compile_source_pose_corrections(model, solved, frames, wrist_spec)
+                corrections, audit = compile_source_pose_corrections(
+                    model, solved, frames, wrist_spec,
+                    raster_depth=wrist_report is not None and wrist_report['status'] == 'derived')
                 apply_pose_corrections(solved, rig, corrections)
                 wrist_counts = dict(testedArms=audit['testedArms'], changedSourceFrames=len(corrections))
             if 'sourcePoseCorrections' in request:

@@ -757,6 +757,11 @@ For each hand it samples the mapped palm, or the distal hand surface carried by
 a terminal wrist. The head depth test uses opaque, semantically owned face,
 head, and hair triangles from the target model.
 
+Automatic binding compares each hand sample with the head at its projected
+position. Where the surrounding depth samples share a plane, it interpolates
+the depth on that plane. Resizing the character art and its rig together
+preserves the depth ordering at the same projected sample.
+
 The adjustment applies to confidently observed outward raised hands. The
 solver keeps observed face contact and checks front and both nearby oblique
 views. The action's source identities, camera cuts, timings, and rest bone
