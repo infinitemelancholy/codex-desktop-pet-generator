@@ -744,27 +744,29 @@
               left:source.left-host.left-button.clientLeft+'px',top:source.top-host.top-button.clientTop+'px'});
           }
           if(layout.expanded)binding.allowCanvasOverflow();
+          let pose,phase;
           try{
-            let pose=packet();
-            const phase=reviewPhase(pose);
+            pose=packet();
+            phase=reviewPhase(pose);
             if(phase!==null&&reviewPlayback.turnOnce){
               reviewYaw=reviewPlayback.startYaw+360*Math.min(1,phase/reviewPlayback.durationMs);
             }
             pose=applyView(active,pose);
             usingFallback=renderer.render(pose)!==true;
+            if(!usingFallback){lastDisplayedPacket=pose;drawnReviewYaw=reviewYaw;}
+          }catch(error){lastError=error.message;usingFallback=true;}
+          canvas.style.display=usingFallback?'none':'block';fallback.style.display=usingFallback?'block':'none';
+          const display=usingFallback?fallback:canvas;
+          if(hasVisibleBox(display)){
+            binding.hideHost();
             if(!usingFallback){
-              lastDisplayedPacket=pose;drawnReviewYaw=reviewYaw;
               if(reviewPlayback)observeReviewPose(pose,phase);
               if(completionClip&&pose.actionId===manualAction&&!pose.transitionApplied){
                 const state=motion.status();
                 if(actorMs-state.actionStartMs+state.actionPhaseOffsetMs>=completionClip.durationMs)clearNamedAction();
               }
             }
-          }catch(error){lastError=error.message;usingFallback=true;}
-          canvas.style.display=usingFallback?'none':'block';fallback.style.display=usingFallback?'block':'none';
-          const display=usingFallback?fallback:canvas;
-          if(hasVisibleBox(display))binding.hideHost();
-          else binding.restoreHost();
+          }else binding.restoreHost();
           frames++;
         }else{
           canvas.style.display='none';fallback.style.display='none';binding.restoreHost();
