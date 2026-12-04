@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from .compact import build_compact_mesh
+from .contact_occlusion import contact_depth_faces, freeze_contact_layer
 from .expression import build_facial_binding
 from .export import MODEL_RUNTIME_FILES
 from .materials import apply_directional_patches, copy_hidden_eye_paint, stabilize_directional_paint
@@ -108,9 +109,9 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
     with Image.open(native(root / source["path"])) as image:
         pixels = np.array(image.convert("RGBA"), dtype=np.uint8)
     raw_descriptor = json.loads(Path(descriptor_path).read_text("utf8"))
-    owners = np.load(owner_mask_path, allow_pickle=False)
+    source_owners = np.load(owner_mask_path, allow_pickle=False)
     descriptor = parse_descriptor(raw_descriptor, image_size=(pixels.shape[1], pixels.shape[0]),
-                                  owner_mask=owners if frozen_model is None else None,
+                                  owner_mask=source_owners if frozen_model is None else None,
                                   source_alpha=pixels[:, :, 3])
     view_report = None
     frozen_header = None
@@ -124,7 +125,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             raise ValueError('Frozen model belongs to a different outfit')
         paint = mesh.get('material_atlas', mesh['texture']).copy()
     elif view_specification is None:
-        mesh = build_compact_mesh(pixels, owners, max_cell_size=max_cell_size,
+        mesh = build_compact_mesh(pixels, source_owners, max_cell_size=max_cell_size,
                                   observed_material_mask=pixels[:, :, 3] > 0)
         paint = pixels
     else:
@@ -199,7 +200,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                             'bindingUnknownWeightContinuation', 'bindingWeightRegions', 'unknownWeightRegions',
                             'surfacePartBindings', 'materialSkinSeams', 'footSkinBindings')
         automatic_binding = not any(field in raw_descriptor for field in explicit_binding)
-        rig = build_rig(binding_mesh, rig_descriptor, projected_owners=owners if automatic_binding else None)
+        rig = build_rig(binding_mesh, rig_descriptor, projected_owners=source_owners if automatic_binding else None)
         if foot_bindings is not None:
             from .leg_binding import bind_foot_interiors
             rig = bind_foot_interiors(binding_mesh, rig, foot_bindings)
@@ -847,6 +848,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                         or any(j not in chain for j, w in zip(ids[0], weights[0]) if w > 0)):
                     raise ValueError('Sleeve rings need the bound clavicle, shoulder, elbow and wrist chain')
             scene['frontSleeveSkinRings'] = binding
+        contact_layer = freeze_contact_layer(raw_descriptor, descriptor_path, owner_mask_path,
+                                             source, pixels, source_owners, target)
         if 'frontContactFaces' in raw_descriptor:
             ranges=raw_descriptor['frontContactFaces']
             cursor=0
@@ -867,6 +870,11 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             if ranges['underlay'][0]!=scene.get('frontOnlyFacesFrom') or cursor!=primary_face_count:
                 raise ValueError('Hand materials must partition the registered mesh and its front-only layer')
             scene['frontContactFaces']=ranges
+            if contact_layer is not None:
+                occluders = contact_depth_faces(mesh, raw_descriptor['parts'], source_owners, pixels,
+                                                ranges['base'], layers=contact_layer)
+                if occluders:
+                    scene['frontContactDepthFaces'] = occluders
         if 'obliqueContactActions' in raw_descriptor:
             actions = raw_descriptor['obliqueContactActions']
             contact = scene.get('frontContactFaces')
@@ -1041,7 +1049,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             if fitted_bounds is not None:
                 scene.update(renderBounds=fitted_bounds, renderBoundsMode=RENDER_BOUNDS_MODE)
         write_json(target / "recipe" / "descriptor.json", raw_descriptor)
-        np.save(target / "recipe" / "owners.npy", owners, allow_pickle=False)
+        np.save(target / "recipe" / "owners.npy", source_owners, allow_pickle=False)
         if material_evidence_refs:
             scene['materialEvidence'] = material_evidence_refs
         write_json(target / "model-scene.json", scene, compact=True)
@@ -1049,7 +1057,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         for name in runtime_names:
             path = SKILL_ROOT / "assets" / "runtime" / name
             copyfile(path, target / name)
-        mask_unknown = int(np.count_nonzero((pixels[:, :, 3] > 0) & (owners == 0)))
+        mask_unknown = int(np.count_nonzero((pixels[:, :, 3] > 0) & (source_owners == 0)))
         report = dict(revision=revision, sourceSha256=source["sha256"],
                       modelFingerprint=header["fingerprint"], vertices=len(mesh["positions"]),
                       triangles=len(mesh["triangles"]), actions=len(motions), unboundChannels=sorted(unbound),

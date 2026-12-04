@@ -652,6 +652,24 @@ poses where that arm passes in front of the hair or torso. Pair it with
 `upperArmBehindLeftFace` or `upperArmBehindRightFace` on the same side to
 keep the face visible through the arm and replacement sleeve draw passes.
 The palm has its own `foregroundLeftHand` or `foregroundRightHand` switch.
+For local occlusion within a front contact pose, a hair part can include
+`contactLayerPrompts`. Each entry has the same box and point coordinates as a
+part prompt. Give adjacent visible locks independent prompts. The normal
+`segment` command records each strand on the canonical image with its parent
+owner. The ordinary build reads `frontContactLayer` from the segmentation
+report next to its owner mask. A prepared descriptor can also supply this
+record directly with `sourceSha256`, `maskSha256`, and a relative `maskPath`.
+The NPZ contains an integer `owners` array and boolean `masks` of shape
+`(strandCount, height, width)` in source pixel coordinates. The compiled
+recipe carries the original masks for rebuilding.
+
+The compiler selects surfaces only where all contributing atlas texels match
+opaque original artwork and lie inside one independently observed strand.
+At runtime a selected, front-facing surface can cover an advanced limb only
+at the pixels where that limb won the draw and the surface is nearer.
+Actions retain their own hidden and rear layers. Ordinary depth determines
+the order as either part moves through the other.
+
 If lifting a sleeve exposes fabric hidden in the rest drawing, append the
 missing sleeve geometry after the replacement hands. Register its left
 and right half-open face ranges, in that order, in

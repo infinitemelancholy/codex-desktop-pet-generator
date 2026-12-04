@@ -430,6 +430,9 @@
    lidImages.push(lidImage);
   }
   const handFaces=scene.frontContactFaces,upperArms=scene.frontContactUpperArmFaces;
+  const contactDepthFaces=scene.frontContactDepthFaces??[];
+  if(!Array.isArray(contactDepthFaces)||contactDepthFaces.some(face=>!handFaces||!Number.isInteger(face)||
+     face<handFaces.base[0]||face>=handFaces.base[1]||!scene.known_faces[face]))throw Error('Contact depth faces require registered base artwork');
   const obliqueContactActions=new Set(scene.obliqueContactActions);
   const obliqueContact=obliqueContactActions.size>0;
   const occlusion=scene.frontOcclusionGroups,rearFill=scene.frontBackgroundFill;
@@ -439,7 +442,8 @@
   // by the first creation, even if the first outfit has no masked layers.
   const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:false,antialias:false,preserveDrawingBuffer:true,stencil:true});
   if(!gl)throw Error('WebGL2 unavailable');
-  if((occlusion||upperArms)&&gl.getParameter(gl.STENCIL_BITS)<(occlusion?2:1))throw Error('Registered layers need a stencil buffer');
+  const requiredStencilBits=contactDepthFaces.length?3:occlusion?2:upperArms?1:0;
+  if(requiredStencilBits&&gl.getParameter(gl.STENCIL_BITS)<requiredStencilBits)throw Error('Registered layers need a stencil buffer');
   const depthBits=gl.getParameter(gl.DEPTH_BITS);
   const backfaceDepthOffset=2**-depthBits;
   // Four depth-buffer steps break LEQUAL ties for unpainted backs.
@@ -1019,6 +1023,7 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
  }`;
   let program,buffer,indexBuffer,vao,texture,morphTexture,worldTexture,worldTextureData,mouthTextures,lidTextures,groupLocations,morphWidth,locations,ready=false,disposed=false,frames=0,rebuilds=0;
   const actionIndexBuffers=new Map(),occlusionBuffers=new Map();
+  const contactDepthBuffers=new Map();
   const directionalImages=[];
   let directionalTexture,backImage,backTexture,backSampler;
   const materialMaskImages=[],materialMaskTextures=[],materialMaskSamplers=[];
@@ -1101,6 +1106,22 @@ ${registeredSurfaceAlpha?`  vec3 premultiplied=baseCoverage*color.rgb+amount*atl
    buffer=gl.createBuffer();vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,expanded,gl.STATIC_DRAW);
    indexBuffer=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indexBuffer);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
    actionIndexBuffers.clear();
+   contactDepthBuffers.clear();
+   if(contactDepthFaces.length){
+    const actions=new Set([null,...Object.keys(scene.frontActionHiddenFaces??{}),...(occlusion?.actionIds??[])]);
+    for(const action of actions){
+     const excluded=new Set(scene.frontActionHiddenFaces?.[action]);
+     if(occlusion?.actionIds.includes(action))for(const face of occlusion.rearFaces)excluded.add(face);
+     const packed=[];
+     for(const face of contactDepthFaces){
+      if(!excluded.has(face))packed.push(indices[face*3],indices[face*3+1],indices[face*3+2]);
+     }
+     const elementBuffer=gl.createBuffer();
+     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elementBuffer);
+     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(packed),gl.STATIC_DRAW);
+     contactDepthBuffers.set(action,{elementBuffer,count:packed.length});
+    }
+   }
    for(const [action,faces] of Object.entries(scene.frontActionHiddenFaces??{})){
     if(!faces.length)continue;
     const visible=indices.slice();
@@ -1285,7 +1306,7 @@ return loc;});
    if(flowTexture&&!gl.isContextLost())gl.deleteTexture(flowTexture);
    cutoutImage?.close();
    if(cutoutTexture&&!gl.isContextLost())gl.deleteTexture(cutoutTexture);
-   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,canonicalElevationBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,backTexture,...materialMaskTextures,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
+   if(!gl.isContextLost()){for(const value of [buffer,indexBuffer,sleeveBuffer,underpaintBuffer,canonicalElevationBuffer,...actionIndexBuffers.values()])if(value)gl.deleteBuffer(value);for(const {elementBuffer} of [...occlusionBuffers.values(),...backingBuffers.values(),...contactDepthBuffers.values()])gl.deleteBuffer(elementBuffer);if(vao)gl.deleteVertexArray(vao);for(const value of [texture,morphTexture,worldTexture,directionalTexture,underpaintTexture,coverageTexture,backTexture,...materialMaskTextures,...(mouthTextures||[]),...(lidTextures||[])])if(value)gl.deleteTexture(value);if(program)gl.deleteProgram(program);}
   }
   try{
    const maskCount=materialMasks.filter(Boolean).length;
@@ -1616,6 +1637,28 @@ return loc;});
     const hands=['Left','Right'];
     const behind=upperArms&&hands.filter(side=>packet.expression?.['upperArmBehind'+side+'Face']>.5);
     const foregroundUpperArms=upperArms&&hands.filter(side=>packet.expression?.['foreground'+side+'UpperArm']>.5);
+    const depthLayer=contactDepthBuffers.get(packet.actionId)??contactDepthBuffers.get(null);
+    const stampContact=depthLayer?.count&&hands.some(side=>['Hand','Sleeve','UpperArm'].some(
+     part=>packet.expression?.['foreground'+side+part]>.5));
+    if(stampContact){
+     gl.stencilMask(4);gl.clearStencil(0);gl.clear(gl.STENCIL_BUFFER_BIT);gl.stencilMask(0);
+    }
+    const advancedSurfaces=[];
+    // Bit four follows the actual depth winner, including its alpha discard.
+    // Ordinary surfaces that subsequently cover a forced limb clear its mark.
+    const drawContactRange=(range,forced=false,protectFace=false,palmPaint=null)=>{
+     if(stampContact){
+      if(forced)advancedSurfaces.push({range,protectFace,palmPaint});
+      gl.enable(gl.STENCIL_TEST);gl.stencilMask(4);
+      gl.stencilFunc(protectFace?gl.EQUAL:gl.ALWAYS,forced?4:0,protectFace?1:0);
+      gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);
+     }else if(protectFace)gl.enable(gl.STENCIL_TEST);
+     drawRange(range);
+     if(stampContact){
+      gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);gl.stencilFunc(gl.EQUAL,0,1);
+     }
+     if(stampContact||protectFace)gl.disable(gl.STENCIL_TEST);
+    };
     if(behind?.length||foregroundUpperArms?.length){
      if(behind.length){
       // Mark only the visible paint of the registered face. Upper arms and
@@ -1633,32 +1676,28 @@ return loc;});
      else drawRange([handFaces.base[0],upperArms.left[0]]);
      for(const side of hands){
       const protectFace=behind.includes(side), advance=foregroundUpperArms.includes(side);
-      if(protectFace)gl.enable(gl.STENCIL_TEST);
       if(advance)gl.depthFunc(gl.ALWAYS);
       const sideKey=side.toLowerCase();
-      drawRange(upperArms[sideKey]);
+      drawContactRange(upperArms[sideKey],advance,protectFace);
       if(advance){
        const completion=scene.frontContactArmCompletions?.[sideKey];
-       if(completion)drawRange(completion);
+       if(completion)drawContactRange(completion,true,protectFace);
        gl.depthFunc(gl.LEQUAL);
       }
-      if(protectFace)gl.disable(gl.STENCIL_TEST);
      }
     }else if(groupedBase)drawOccludedBase(groupedBase,baseBuffer,false);
     else drawRange(handFaces.base);
     const active=hands.filter(side=>packet.expression?.['use'+side+'Hand']>.5||
      packet.expression?.['useFront'+side+'Hand']>.5);
     for(const side of hands){
-     if(!active.includes(side))drawRange(handFaces['original'+side]);
+     if(!active.includes(side))drawContactRange(handFaces['original'+side]);
     }
-    drawRange(rearFill?[handFaces.underlay[0],rearFill.faces[0]]:handFaces.underlay);
+    drawContactRange(rearFill?[handFaces.underlay[0],rearFill.faces[0]]:handFaces.underlay);
     if(scene.frontContactArmCompletionActions?.includes(packet.actionId)){
      for(const side of hands){
       if(foregroundUpperArms.includes(side))continue;
       const protectFace=behind.includes(side);
-      if(protectFace)gl.enable(gl.STENCIL_TEST);
-      drawRange(scene.frontContactArmCompletions[side.toLowerCase()]);
-      if(protectFace)gl.disable(gl.STENCIL_TEST);
+      drawContactRange(scene.frontContactArmCompletions[side.toLowerCase()],false,protectFace);
      }
     }
     // Finish ordinary depth-tested surfaces first, then composite the two
@@ -1675,20 +1714,47 @@ return loc;});
        if(part==='Hand'){
         const material=palmMaterials?.[side.toLowerCase()];
         const weight=material?.actions.includes(packet.actionId)?packet.expression?.[material.weight]??0:0;
-        if(weight>0)gl.uniform3f(locations.palmMaterial,...material.texelOffset,Math.min(weight,1));
-        drawRange([palm,last]);
+        const paint=weight>0?[...material.texelOffset,Math.min(weight,1)]:null;
+        if(paint)gl.uniform3f(locations.palmMaterial,...paint);
+        drawContactRange([palm,last],foreground,false,paint);
         if(weight>0)gl.uniform3f(locations.palmMaterial,0,0,0);
        }
        else if(first<palm){
         const protectFace=behind?.includes(side)&&foregroundUpperArms.includes(side);
-        if(protectFace)gl.enable(gl.STENCIL_TEST);
-        drawRange([first,palm]);
-        if(protectFace)gl.disable(gl.STENCIL_TEST);
+        drawContactRange([first,palm],foreground,protectFace);
        }
       }
      }
     }
     gl.depthFunc(gl.LEQUAL);
+    if(stampContact){
+     // ALWAYS composites authored limb paint in layer order. Its final
+     // triangle need not be the nearest surface of that very same sleeve.
+     // Recover the physical front of the active limbs before comparing hair.
+     gl.enable(gl.STENCIL_TEST);gl.colorMask(false,false,false,false);
+     // A covered sample at the limb edge can sit in front of the strand even
+     // when the pixel center alone is behind it. Check its four corners too.
+     const halfPixelX=(viewBox[2]-viewBox[0])/(2*canvas.width);
+     const halfPixelY=(viewBox[3]-viewBox[1])/(2*canvas.height);
+     for(const [ox,oy] of [[0,0],[-halfPixelX,-halfPixelY],[halfPixelX,-halfPixelY],
+                          [-halfPixelX,halfPixelY],[halfPixelX,halfPixelY]]){
+      gl.uniform4f(locations.viewBox,viewBox[0]+ox,viewBox[1]+oy,viewBox[2]+ox,viewBox[3]+oy);
+      for(const {range,protectFace,palmPaint} of advancedSurfaces){
+       gl.stencilFunc(gl.EQUAL,4,protectFace?5:4);
+       if(palmPaint)gl.uniform3f(locations.palmMaterial,...palmPaint);
+       drawRange(range);
+       if(palmPaint)gl.uniform3f(locations.palmMaterial,0,0,0);
+      }
+     }
+     gl.uniform4fv(locations.viewBox,viewBox);
+     gl.colorMask(true,true,true,true);gl.stencilFunc(gl.EQUAL,4,4);
+     gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.depthFunc(gl.LESS);
+     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,depthLayer.elementBuffer);
+     gl.drawElements(gl.TRIANGLES,depthLayer.count,gl.UNSIGNED_INT,0);
+     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,baseBuffer);
+     gl.disable(gl.CULL_FACE);gl.depthFunc(gl.LEQUAL);
+     gl.disable(gl.STENCIL_TEST);gl.stencilFunc(gl.EQUAL,0,1);
+    }
     if(rearFill?.actionId===packet.actionId){
      // Far depth fills holes without replacing already drawn character paint.
      gl.depthRange(1,1);

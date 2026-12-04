@@ -108,6 +108,12 @@ in the head's rest-image coordinates. Reviewed local rotations and material
 weights can be attached to the same observed frame via `sourcePoseCorrections`.
 Review the actual rendered fingers and cuffs over the eyes and hair, including
 the frames immediately before and after contact and the final held exposure.
+When the front artwork shows individual bangs or side locks that cross a hand,
+identify those strands on the current character using the hair part's
+`contactLayerPrompts`. Give each visible lock its own image box and clicks.
+The normal segmentation and build steps carry those visible strands into the
+depth-tested contact draw. Check a pose with the hand in front and another
+with the same strand in front, including the boundary between locks.
 Each hand target identifies a `sourceFrameId` and supplies a 2D palm center,
 unit direction, strength and observed foreground flag per named arm chain.
 An authored correction supplies that source ID, a `localRotations` map of
