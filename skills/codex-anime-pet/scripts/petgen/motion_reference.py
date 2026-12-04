@@ -727,6 +727,107 @@ def _bridge_unobserved_rotations(samples, rig, times):
             sample['joint_positions'], parents, offsets)
 
 
+def _bridge_lower_limb_reacquisition(samples, actors, rig, joint_map, times, threshold, aim_children, aim_spans):
+    """Use locally corroborated directions just before a lower limb is visible again."""
+    from .rig import forward_kinematics
+
+    def angle(vector):
+        return math.atan2(vector[1], vector[0])
+
+    def separation(a, b):
+        return math.remainder(b - a, math.tau)
+
+    def coherent(earlier, later):
+        if earlier is None or later is None:
+            return False
+        a, b = sorted((earlier[1], later[1]))
+        return (a >= 3. and b <= 1.45 * a
+                and abs(separation(earlier[2], later[2])) <= math.radians(25.)
+                and np.linalg.norm(later[0] - earlier[0], axis=1).max() <= .4 * a)
+
+    names = list(rig['joint_names'])
+    parents = np.asarray(rig['joint_parents'])
+    offsets = np.asarray(rig['joint_offsets'], float)
+    observed = [set(row['evidence']['fittedParentRotations']) for row in samples]
+    patches = [{} for _ in samples]
+    landmarks = [{joint['name']: joint for joint in actor['joints']}
+                 if actor.get('inferenceKind') == 'detected-person' else {} for actor in actors]
+    for joint, name in enumerate(names):
+        start = joint_map.get(name)
+        if start not in ('left_hip', 'right_hip', 'left_knee', 'right_knee') or name in (aim_spans or {}):
+            continue
+        children = [index for index in np.flatnonzero(parents == joint) if names[index] in joint_map]
+        if name in (aim_children or {}):
+            children = [index for index in children if names[index] == aim_children[name]]
+        if len(children) != 1:
+            continue
+        child = children[0]
+        end = start.replace('_hip', '_knee') if start.endswith('_hip') else start.replace('_knee', '_ankle')
+        if joint_map[names[child]] != end or np.linalg.norm(offsets[child, :2]) < 1e-8:
+            continue
+        rest = angle(offsets[child])
+        source = []
+        for points in landmarks:
+            cue = None
+            if start in points and end in points:
+                pair = [points[start], points[end]]
+                xy = np.array([[point['x'], point['y']] for point in pair], dtype=float)
+                if np.isfinite(xy).all() and np.all(xy >= 0):
+                    delta = xy[1] - xy[0]
+                    cue = (xy, np.linalg.norm(delta), angle(delta), min(point['score'] for point in pair))
+            source.append(cue)
+        for anchor in range(2, len(samples) - 1):
+            if (times[anchor + 1] - times[anchor] > MAX_ROTATION_BRIDGE_MS + 1e-9
+                    or name not in observed[anchor] or name not in observed[anchor + 1]
+                    or name in observed[anchor - 1] or not coherent(source[anchor], source[anchor + 1])):
+                continue
+            first = anchor
+            while first > 1 and times[anchor] - times[first - 2] <= MAX_ROTATION_BRIDGE_MS + 1e-9:
+                cue = source[first - 1]
+                if (name in observed[first - 1] or not coherent(cue, source[first])
+                        or cue[3] < .75 * threshold):
+                    break
+                first -= 1
+            if first == anchor:
+                continue
+            before = angle(samples[first - 1]['joint_rotations'][joint, :, 0])
+            span = times[anchor] - times[first - 1]
+            for index in range(first, anchor):
+                fraction = (times[index] - times[first - 1]) / span
+                wanted = source[index][2] - rest
+                corrected = before + fraction * separation(before, wanted)
+                original = angle(samples[index]['joint_rotations'][joint, :, 0])
+                if abs(separation(corrected, wanted)) >= abs(separation(original, wanted)) - 1e-9:
+                    continue
+                c, s = math.cos(corrected), math.sin(corrected)
+                rotation = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
+                proof = dict(joint=name, childJoint=names[child], originalScore=float(source[index][3]),
+                             anchorTimeMs=times[anchor], nextAnchorTimeMs=times[anchor + 1])
+                patches[index][joint] = rotation, proof
+
+    for row, fitted, patch in zip(samples, observed, patches):
+        if not patch:
+            continue
+        world = row['joint_rotations'].copy()
+        local = row['local_rotations']
+        for index, (name, parent) in enumerate(zip(names, parents)):
+            if index in patch:
+                world[index] = patch[index][0]
+            if index in patch or name in fitted:
+                local[index] = world[index] if parent < 0 else world[parent].T @ world[index]
+            elif parent >= 0:
+                world[index] = world[parent] @ local[index]
+        row['joint_positions'], row['joint_rotations'] = forward_kinematics(
+            rig, local, root_translation=row['root_translation'])
+        evidence = row['evidence']
+        evidence['sourceLimbConfidenceSupport'] = [proof for _, proof in patch.values()]
+        if 'interpolatedParentRotations' in evidence:
+            interpolated = [name for name in evidence.pop('interpolatedParentRotations') if names.index(name) not in patch]
+            if interpolated:
+                evidence['interpolatedParentRotations'] = interpolated
+        evidence['maximumBoneLengthError'] = _maximum_bone_length_error(row['joint_positions'], parents, offsets)
+
+
 def _complete_projected_segments(deltas, confidence, references, times, threshold):
     """Recover aim through occlusion and foreshortening inside one source shot.
 
@@ -980,6 +1081,10 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
     ends = [*breaks, len(samples)]
     for first, end in zip(starts, ends):
         _bridge_unobserved_rotations(samples[first:end], rig, times[first:end])
+        if continuous and not forward_limb_chains:
+            _bridge_lower_limb_reacquisition(
+                samples[first:end], selected[first:end], rig, joint_map, times[first:end],
+                score_threshold, aim_children, aim_spans)
     if forward_limb_chains:
         # A detector confidence dip inside a continuously decoded, identified
         # shot can interrupt planar fallback without changing the camera or
