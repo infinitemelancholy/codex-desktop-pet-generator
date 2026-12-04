@@ -746,6 +746,17 @@ in the report. The target root must map to a source root. Target rest geometry,
 offsets and bone lengths remain fixed. Author mappings and calibration from
 the real rigs; do not ask the user for these implementation fields.
 
+For decoded 3D motion in a different spatial basis, supply `jointMap` and
+`restAxisCalibration` as the two fields of `retarget`. Set
+`sourceToTargetBasis` to the orthogonal 3×3 basis from the source asset into
+model coordinates. In `primaryChildren`, name a mapped child for each bone
+whose source and target rest directions differ. Each pair refers to target
+joint names and must also be a parent and direct child in the source rig.
+Optional `rootScaleJoints` lists the parent names of matched segments used
+to estimate the length scale. The generator transforms source world
+rotations and applies root displacement relative to the source rest root at
+the target rest origin. The build report records the resolved calibration.
+
 Numeric 3D clips preserve source times and play once. Optional
 `supportRequests` and `bodySupportRequests` each contain one entry per
 `timeSeconds` sample. A foot entry maps `left` and `right` to a support

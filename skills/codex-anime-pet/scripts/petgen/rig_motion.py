@@ -186,12 +186,57 @@ def compile_rig_motion_clip(document, rig):
                 continuousContactPassed=False, fullActionPassed=False)
 
 
+def _calibrate_rest_axes(rig, source_rig, mapping, settings):
+    """Resolve a declared 3D basis and matched rest axes into the FK contract."""
+    from petgen.rig import rotation_between
+
+    if not isinstance(settings, dict) or set(settings) - {
+            'sourceToTargetBasis', 'primaryChildren', 'rootScaleJoints'}:
+        raise ValueError('Invalid rest-axis retarget settings')
+    basis = np.asarray(settings['sourceToTargetBasis'], float)
+    if (basis.shape != (3, 3) or not np.isfinite(basis).all()
+            or not np.allclose(basis @ basis.T, np.eye(3), rtol=0, atol=1e-8)):
+        raise ValueError('sourceToTargetBasis must be orthogonal, without scale')
+    primary = settings['primaryChildren']
+    scale_joints = settings.get('rootScaleJoints', [])
+    if (not isinstance(primary, dict) or not primary
+            or any(parent not in mapping or not isinstance(child, str) or child not in mapping
+                   for parent, child in primary.items())
+            or not isinstance(scale_joints, list)
+            or any(not isinstance(name, str) or name not in primary for name in scale_joints)
+            or len(set(scale_joints)) != len(scale_joints)):
+        raise ValueError('Rest-axis retarget requires mapped primary children and distinct named scale axes')
+    indices = {name: i for i, name in enumerate(rig['joint_names'])}
+    source_indices = {name: i for i, name in enumerate(source_rig['joint_names'])}
+    calibration = {name: np.eye(3) for name in mapping}
+    lengths = {}
+    for parent, child in primary.items():
+        target_parent, target_child = indices[parent], indices[child]
+        source_parent, source_child = source_indices[mapping[parent]], source_indices[mapping[child]]
+        if (rig['joint_parents'][target_child] != target_parent
+                or source_rig['joint_parents'][source_child] != source_parent):
+            raise ValueError('Each primary child must be a direct child in both rigs: ' + parent)
+        rest_axis = rig['joint_offsets'][target_child]
+        source_axis = basis @ source_rig['joint_offsets'][source_child]
+        target_length, source_length = np.linalg.norm(rest_axis), np.linalg.norm(source_axis)
+        cosine = rest_axis @ source_axis / (target_length * source_length)
+        if cosine <= -1. + 1e-8:
+            raise ValueError('Opposite rest axes require explicit twist calibration: ' + parent)
+        calibration[parent] = rotation_between(rest_axis, source_axis)
+        lengths[parent] = (target_length, source_length)
+    target_span, source_span = (np.sum([lengths[name] for name in scale_joints], axis=0)
+                                if scale_joints else (1., 1.))
+    return basis, calibration, float(target_span / source_span)
+
+
 def retarget_rig_motion_document(document, rig, specification):
-    """Transfer explicit world rotations in the SAME declared xyz basis.
+    """Transfer world rotations after declaring the source-to-target basis.
 
     Calibration maps target rest vectors into source rest vectors; root scale
-    and origin are explicit. Unmapped target joints inherit their parent world
-    rotation. This preserves lengths, not contact or anatomical suitability.
+    applies to source displacement relative to rest. The rest-axis mode derives
+    calibration and scale from paired rest bones. Older same-basis specifications
+    supply those values and can also place the target root with an offset.
+    Unmapped target joints inherit their parent world rotation.
     """
     source_rig = {key: np.asarray(document['targetRig'][key],
         dtype=document['targetRig']['storageDtypes'][key]) for key in RIG_FIELDS}
@@ -199,21 +244,31 @@ def retarget_rig_motion_document(document, rig, specification):
     names = list(map(str, rig['joint_names']))
     source_names = list(map(str, source_rig['joint_names']))
     mapping = specification['jointMap']
-    calibration = specification['worldRotationCalibration']
-    scale = specification['rootScale']
-    offset = np.asarray(specification['rootOffset'], float)
-    if (specification.get('sameCoordinateBasis') is not True
-            or not isinstance(mapping, dict) or not mapping or set(mapping)-set(names)
-            or set(mapping.values())-set(source_names) or set(calibration)!=set(mapping)
-            or type(scale) not in (int,float) or not np.isfinite(scale) or scale<=0
-            or offset.shape!=(3,) or not np.isfinite(offset).all()):
-        raise ValueError('Retarget requires explicit valid name map, per-joint calibration, same coordinate basis, positive root scale and finite offset')
-    calibration = {name: np.asarray(value,float) for name,value in calibration.items()}
-    for value in calibration.values():
-        if (value.shape!=(3,3) or not np.isfinite(value).all()
-                or not np.allclose(value@value.T,np.eye(3),rtol=0,atol=1e-8)
-                or not np.isclose(np.linalg.det(value),1,rtol=0,atol=1e-8)):
-            raise ValueError('Retarget calibration must be proper rotations')
+    if (not isinstance(mapping, dict) or not mapping or set(mapping)-set(names)
+            or any(not isinstance(value, str) or value not in source_names for value in mapping.values())):
+        raise ValueError('Retarget requires a valid target-to-source joint map')
+    rest_axes = 'restAxisCalibration' in specification
+    if rest_axes:
+        if set(specification) != {'jointMap', 'restAxisCalibration'}:
+            raise ValueError('Rest-axis retarget uses the target rest origin and cannot mix explicit calibration fields')
+        basis, calibration, scale = _calibrate_rest_axes(rig, source_rig, mapping,
+                                                        specification['restAxisCalibration'])
+        offset = np.zeros(3)
+    else:
+        basis = np.eye(3)
+        calibration = specification['worldRotationCalibration']
+        scale = specification['rootScale']
+        offset = np.asarray(specification['rootOffset'], float)
+        if (specification.get('sameCoordinateBasis') is not True or set(calibration)!=set(mapping)
+                or type(scale) not in (int,float) or not np.isfinite(scale) or scale<=0
+                or offset.shape!=(3,) or not np.isfinite(offset).all()):
+            raise ValueError('Retarget requires per-joint calibration, same coordinate basis, positive root scale and finite offset')
+        calibration = {name: np.asarray(value,float) for name,value in calibration.items()}
+        for value in calibration.values():
+            if (value.shape!=(3,3) or not np.isfinite(value).all()
+                    or not np.allclose(value@value.T,np.eye(3),rtol=0,atol=1e-8)
+                    or not np.isclose(np.linalg.det(value),1,rtol=0,atol=1e-8)):
+                raise ValueError('Retarget calibration must be proper rotations')
     parents=np.asarray(rig['joint_parents']); rest=np.asarray(rig['joint_rest'])
     roots=np.flatnonzero(parents==-1)
     if len(roots)!=1 or str(rig['joint_names'][roots[0]]) not in mapping:
@@ -222,11 +277,14 @@ def retarget_rig_motion_document(document, rig, specification):
     if source_rig['joint_parents'][source_root]!=-1:
         raise ValueError('Target root must map to source root')
     source_rotations=np.asarray(document['jointRotations'])
-    source_positions=np.asarray(document['jointPositions'])
+    source_displacement=np.asarray(document['jointPositions'])[:,source_root]-source_rig['joint_rest'][source_root]
+    if rest_axes:
+        source_rotations = basis @ source_rotations @ basis.T
+        source_displacement = source_displacement @ basis.T
     positions=[]; rotations=[]
     for index, frame in enumerate(source_clip['frames']):
         world=np.empty((len(names),3,3)); posed=np.empty((len(names),3))
-        translation=(source_positions[index,source_root]-source_rig['joint_rest'][source_root])*scale+offset
+        translation=source_displacement[index]*scale+offset
         for joint,(name,parent) in enumerate(zip(names,parents)):
             world[joint]=(source_rotations[index,source_names.index(mapping[name])]@calibration[name]
                 if name in mapping else world[parent])
@@ -237,8 +295,11 @@ def retarget_rig_motion_document(document, rig, specification):
     target['storageDtypes']={key:np.asarray(rig[key]).dtype.str for key in RIG_FIELDS}
     evidence = dict(specification=specification,
         unmappedTargetJoints=[name for name in names if name not in mapping],
-        inheritedUnmappedRotations=True,sameCoordinateBasisRequired=True,
+        inheritedUnmappedRotations=True,sameCoordinateBasisRequired=not rest_axes,
         contactPassed=False,fullActionPassed=False)
+    if rest_axes:
+        evidence.update(resolvedRootScale=scale, rootTranslationOrigin='target-rest',
+                        worldRotationCalibration={name: value.tolist() for name,value in calibration.items()})
     dropped_support = [name for name in SUPPORT_TRACKS if name in document]
     if dropped_support:
         evidence['droppedSupportTracks'] = dropped_support
