@@ -440,7 +440,11 @@
   const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:false,antialias:false,preserveDrawingBuffer:true,stencil:true});
   if(!gl)throw Error('WebGL2 unavailable');
   if((occlusion||upperArms)&&gl.getParameter(gl.STENCIL_BITS)<(occlusion?2:1))throw Error('Registered layers need a stencil buffer');
-  const depthBits=gl.getParameter(gl.DEPTH_BITS),backfaceDepthOffset=2**-depthBits;
+  const depthBits=gl.getParameter(gl.DEPTH_BITS);
+  const backfaceDepthOffset=2**-depthBits;
+  // Four depth-buffer steps break LEQUAL ties for unpainted backs.
+  // Registered reverse paint and explicit two-sided layers retain their depth.
+  const unboundBackfaceDepthOffset=4*backfaceDepthOffset;
   if(skinned&&jointCount*5+morphCount+10+3*(sleeves?.count??0)>gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS))throw Error('Skin binding exceeds this GPU uniform budget');
   const lidTextureBase=2+groups.length,worldTextureUnit=lidTextureBase+(lidImages.some(Boolean)?groups.length:0);
   const directionalTextureUnit=worldTextureUnit+Number(streamed);
@@ -669,8 +673,8 @@ ${occlusion?'uniform bool occlusionMask;':''}
 ${faceIds?'flat in highp uint faceCode;':''}
 ${coverageWitness?`
 void coverageReport(uint reason,float sampledAlpha){
-  gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
   bool bound=(gl_FrontFacing?observed:backObserved)>0.5;
+  gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?(bound?${backfaceDepthOffset.toExponential(16)}:${unboundBackfaceDepthOffset.toExponential(16)}):0.0);
   uint info=(bound&&sampledAlpha>=0.5/255.0?128u:0u)+reason+(!gl_FrontFacing?64u:0u)+(bound&&sampledAlpha>=254.5/255.0?32u:0u)+(sampledAlpha<0.5/255.0?16u:0u);
   highp uint value=${coverageWitness===2?'uint(round(clamp(gl_FragDepth,0.0,1.0)*16777215.0))':'faceCode'};
   color=vec4(float(value&255u),float((value>>8u)&255u),float((value>>16u)&255u),float(info))/255.0;
@@ -893,8 +897,8 @@ if(gl_FrontFacing){
  }`:''}
  }
  // Prefer the source front at quantized silhouette ties; unsupplied sides stay unknown.
- gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?${backfaceDepthOffset.toExponential(16)}:0.0);
  bool bound=(gl_FrontFacing?observed:backObserved)>0.5${obliqueContact&&!backUV?'||obliqueContactPaint':''};
+ gl_FragDepth=gl_FragCoord.z+(!gl_FrontFacing?(bound?${backfaceDepthOffset.toExponential(16)}:${unboundBackfaceDepthOffset.toExponential(16)}):0.0);
  color=bound?ink:vec4(1.0,0.0,1.0,ink.a);
  ${materialIds?`if(!bound)materialState=1u;
   else{
