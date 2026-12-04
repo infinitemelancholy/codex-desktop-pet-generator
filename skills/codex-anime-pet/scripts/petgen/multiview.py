@@ -354,6 +354,8 @@ def build_registered_views(root, project, specification, front_source, *, bindin
     base_count = len(document['views'])
     for item in [*document['views'], *document.get('materialViews', [])]:
         source = records[item['referenceId']]
+        if source.get('role') == 'underlayer' and front_source.get('role') != 'underlayer':
+            raise ValueError('An underlayer cannot supply a complete character view')
         if (source['characterId'] != front_source['characterId']
                 or source['outfitId'] != front_source['outfitId']
                 or source.get('review') == 'failed' or not source.get('mayBeReference', True)):

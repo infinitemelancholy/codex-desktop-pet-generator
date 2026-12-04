@@ -43,6 +43,27 @@ def test_original_video_file_and_url_keep_one_reference(tmp_path):
     assert len(load_project(project)[1]["references"]) == 1
 
 
+def test_reviewed_underlayer_stays_out_of_complete_character_inputs(tmp_path, capsys):
+    project, _ = create_project(tmp_path / "project")
+    full = tmp_path / "full.png"
+    body = tmp_path / "body.png"
+    Image.new("RGBA", (20, 30), (65, 120, 180, 255)).save(full)
+    Image.new("RGBA", (20, 30), (65, 120, 180, 0)).save(body)
+    hero = import_reference(project, full)["id"]
+    request = prepare_request(project, kind="underlayer", image_reference_ids=[hero],
+                              surface_target="curl covering the left sleeve")
+    received = attach_artifact(project, request["id"], body, review="passed")
+    plate_id = received["outputs"][0]["referenceId"]
+    _, document = load_project(project)
+    plate = next(item for item in document["references"] if item["id"] == plate_id)
+    assert plate["role"] == "underlayer" and plate["references"] == [hero]
+    assert plate["imageSize"] == [20, 30] and plate["review"] == "passed"
+    assert prepare_request(project, kind="canonical")["references"] == [hero]
+    assert main(["build", "--project", str(project), "--image", plate_id,
+                 "--descriptor", "unused.json", "--owner-mask", "unused.npy"]) == 1
+    assert "complete character image" in capsys.readouterr().err
+
+
 def test_cli_import_registers_all_ancestors_of_derived_art(tmp_path, capsys):
     project, _ = create_project(tmp_path / "project")
     source = tmp_path / "source.png"

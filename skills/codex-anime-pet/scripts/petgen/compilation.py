@@ -101,6 +101,8 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
     source = next((item for item in project["references"] if item["id"] == image_id), None)
     if source is None or "imageSize" not in source:
         raise ValueError("Select an imported character image")
+    if source["role"] == "underlayer":
+        raise ValueError("An underlayer omits a visible part. Select the complete character image for --image.")
     primary_character(project, source['characterId'])
     if source['outfitId'] != outfit_id:
         raise ValueError(f"Source belongs to outfit {source['outfitId']}; select it with --outfit")

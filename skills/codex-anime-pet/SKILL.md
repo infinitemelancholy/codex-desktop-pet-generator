@@ -40,6 +40,13 @@ proportions throughout the outfit's views, rig and actions.
 
 ## Generate and build
 
+For a moving lock, sleeve or accessory that exposes hidden material, use
+`prepare --kind underlayer --image-reference ID --surface-target PART`.
+Import an existing clean plate with `--role underlayer`. Attach the generated
+plate to its request. Build with the complete character reference as `--image`.
+Show the assembled character when presenting the result. Check the original
+hair endpoints, accessories and gaps in idle, at maximum motion and on return.
+
 When testing a different body shape, check turns between registered views
 and inspect the clothing exposed by a lifted arm. Match overlapping details
 to one visible surface, restore open cuts left by detached limbs, and fit an

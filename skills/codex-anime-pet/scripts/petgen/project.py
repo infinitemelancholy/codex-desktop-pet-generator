@@ -85,9 +85,9 @@ def import_reference(directory, filename, *, role="character", character_id=None
     character = primary_character(document, character_id)
     character_id = character['id']
     source = resolve(filename, strict=True)
-    if role not in ("character", "motion", "surface", "descriptor", "source") or origin not in ("uploaded", "generated", "derived", "linked"):
+    if role not in ("character", "motion", "surface", "underlayer", "descriptor", "source") or origin not in ("uploaded", "generated", "derived", "linked"):
         raise ValueError("Unsupported reference role or origin")
-    if role in ("character", "surface"):
+    if role in ("character", "surface", "underlayer"):
         from PIL import Image
     references = tuple(references)
     if origin == "derived" and not references:
@@ -130,7 +130,7 @@ def import_reference(directory, filename, *, role="character", character_id=None
                   characterId=character_id, outfitId=outfit_id, toolReceipt=receipt, **review_fields)
     if source_url is not None:
         record["sourceUrls"] = [source_url]
-    if role in ("character", "surface"):
+    if role in ("character", "surface", "underlayer"):
         with Image.open(native(target)) as image:
             image.verify()
         with Image.open(native(target)) as image:
@@ -153,14 +153,16 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
                     motion_reference_id=None, image_reference_ids=(), heads_tall=None, surface_target=None):
     root, document = load_project(directory)
     character_id = primary_character(document, character_id)['id']
-    if kind not in ("canonical", "missing-surfaces", "semantics", "motion"):
+    if kind not in ("canonical", "missing-surfaces", "underlayer", "semantics", "motion"):
         raise ValueError("Unknown preparation stage")
     if motion_reference_id is not None and kind != "motion":
         raise ValueError("A motion reference ID applies only to motion preparation")
     if surface_target is not None:
-        if kind != "missing-surfaces" or not isinstance(surface_target, str) or not surface_target.strip():
-            raise ValueError("--surface-target needs a named view or isolated part for missing-surfaces")
+        if kind not in ("missing-surfaces", "underlayer") or not isinstance(surface_target, str) or not surface_target.strip():
+            raise ValueError("--surface-target needs a named view, isolated part or occluding layer")
         surface_target = surface_target.strip()
+    if kind == "underlayer" and surface_target is None:
+        raise ValueError("Name the occluding part to remove with --surface-target")
     if heads_tall is not None:
         if kind != "canonical":
             raise ValueError("--heads-tall applies only to canonical art preparation")
@@ -210,6 +212,10 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
         return json.loads(read_text(root / existing["path"]))
     instructions = {
         "canonical": "Create one complete identity reference in the selected style. Keep the supplied face, hair, clothing and accessories. Do not reuse rejected art.",
+        "underlayer": ("Prepare a registered material plate for the area hidden by the named occluding part. "
+                       "Keep the source pose, scale, pixel registration and canvas. Remove that part alone and "
+                       "reconstruct the surface or transparency behind it. The complete reference retains the "
+                       "original part, its attachment, length and silhouette for the final character and every action."),
         "missing-surfaces": ("Use this exact character and outfit. Match the source rest pose, head size, joint heights "
                              "and floor line. For a requested external view, draw an orthographic view at the specified "
                              "yaw and elevation, with a transparent margin on all sides. Positive elevation looks down "
@@ -260,7 +266,7 @@ def attach_artifact(directory, request_id, filename, *, review="unrun", receipt=
     index = next(item for item in document["requests"] if item["id"] == request_id)
     request = json.loads(read_text(root / index["path"]))
     primary_character(document, request['characterId'])
-    role = {"semantics": "descriptor", "motion": "motion"}.get(request["kind"], "surface")
+    role = {"semantics": "descriptor", "motion": "motion", "underlayer": "underlayer"}.get(request["kind"], "surface")
     if role in ("descriptor", "motion"):
         artifact = json.loads(read_text(filename))
         if role == "motion":
