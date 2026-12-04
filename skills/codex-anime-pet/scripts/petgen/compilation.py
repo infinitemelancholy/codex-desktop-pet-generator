@@ -15,6 +15,7 @@ from .export import MODEL_RUNTIME_FILES
 from .materials import apply_directional_patches, copy_hidden_eye_paint, stabilize_directional_paint
 from .mesh import load_npz, save_npz
 from .motion import bind_rig_sample, default_action_tracks, is_motion_action, DEFAULT_ACTION_IDS
+from .motion_influence import unskinned_observed_motion_joints
 from .rig_motion import compile_project_rig_motion_overrides
 from .motion_reference import compile_project_motion_overrides
 from .multiview import build_registered_views
@@ -664,13 +665,17 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             motions[action_id] = dict(durationMs=action["durationMs"], loop=action["loop"], frames=frames)
             unbound_by_action[action_id] = action_unbound
         override_report = None
-        if raw_descriptor.get('motionOverrides'):
-            override_report = compile_project_motion_overrides(root, project, raw_descriptor['motionOverrides'], rig,
+        if motion_overrides := raw_descriptor.get('motionOverrides'):
+            override_report = compile_project_motion_overrides(root, project, motion_overrides, rig,
                 character_id=source['characterId'], outfit_id=outfit_id, allowed_action_ids=is_motion_action,
                 model={**mesh, **rig}, descriptor=raw_descriptor)
             motions.update(override_report['actions'])
-            for action_id in override_report['actions']:
+            joint_maps = {row['actionId']: row['jointMap'] for row in motion_overrides}
+            for report in override_report['motionOverrideReport']:
+                action_id = report['actionId']
                 unbound_by_action[action_id] = set()
+                report['unskinnedObservedMotionJoints'] = unskinned_observed_motion_joints(
+                    motions[action_id], rig, joint_maps[action_id], mesh['triangles'])
             write_json(target / 'motion-reference-report.json', {key:value for key,value in override_report.items() if key != 'actions'})
             for item in override_report['observationSources']:
                 record = next(record for record in project['references'] if record['id'] == item['id'])

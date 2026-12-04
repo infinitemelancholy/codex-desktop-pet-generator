@@ -76,6 +76,9 @@ and select the requested source frame range when a video contains other shots.
 Use `--subject-region LEFT TOP RIGHT BOTTOM` when a reviewed region isolates
 the requested person in that range. Review the original frame coordinates
 and inferred detections before choosing the subject.
+If `analyze-motion` reports `correctedArmFrames`, inspect `sourceArmFlowReview`
+in the observation JSON. Each repair records the original elbow or wrist and
+the neighboring source pixels that support the corrected position.
 For foreshortened arms, install the optional estimator with
 `python scripts/setup_models.py --pose-depth` and analyze the same source
 with `--pose-depth required` for comparison with the default 2D solve.
@@ -119,7 +122,10 @@ Attach actual numeric observations as
 the returned reference ID through the descriptor's `motionOverrides` or
 `rigMotionOverrides` for the intended action, such as `dance.op` or
 `motion.stretch`. Set an optional `label` to the user's display name for the
-action. Review at source timing against the actual video. See
+action. If `motion-reference-report.json` lists `unskinnedObservedMotionJoints`,
+inspect how those bones and their descendants are weighted on the drawn model.
+Those joints move in the frozen pose but have no skin to carry that motion.
+Review at source timing against the actual video. See
 [project-contract.md](references/project-contract.md) for 3D rig mapping.
 
 For multiple outfits, freeze a separate canonical rest source, identity features,
