@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
-from petgen.video_preview import _audio_track, _mux_audio, _source_audio_clock
+from petgen.video_preview import _audio_track, _mux_audio, _source_audio_clock, _LOSSLESS_RGBA_OUTPUT, VP9_OUTPUT
 
 
 class VideoPreviewTest(unittest.TestCase):
@@ -31,6 +31,31 @@ class VideoPreviewTest(unittest.TestCase):
             motion_path.write_text(json.dumps(dict(actions={action: clip})), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'continuous source PTS'):
                 _source_audio_clock(root, scene, None, action, digest)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg and FFprobe needed')
+    def test_lossless_rgba_preserves_independent_colors_and_alpha(self):
+        ffmpeg = shutil.which('ffmpeg')
+        # Vary channels independently within each 2 x 2 neighborhood.
+        rgba = bytes((index * factor + 17) % 256
+                     for index in range(32) for factor in (77, 43, 11, 29))
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / 'lossless.webm'
+            pngs = subprocess.check_output(
+                [ffmpeg, '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-video_size', '4x4',
+                 '-framerate', '60', '-i', '-', '-f', 'image2pipe', '-c:v', 'png', '-'],
+                input=rgba)
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'image2pipe', '-framerate', '60', '-i', '-',
+                            '-an', *VP9_OUTPUT, *_LOSSLESS_RGBA_OUTPUT, output], input=pngs, check=True)
+            decoded = subprocess.check_output(
+                [ffmpeg, '-v', 'error', '-c:v', 'libvpx-vp9', '-i', output,
+                 '-pix_fmt', 'rgba', '-f', 'rawvideo', '-'])
+            self.assertEqual(decoded, rgba)
+            report = json.loads(subprocess.check_output(
+                ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_packets', '-show_streams',
+                 '-show_entries', 'packet=pts,dts:stream=profile:stream_tags=alpha_mode', '-of', 'json', output]))
+            self.assertEqual(report['streams'][0]['profile'], 'Profile 1')
+            self.assertEqual(report['streams'][0]['tags']['alpha_mode'], '1')
+            self.assertEqual([(p['pts'], p['dts']) for p in report['packets']], [(0, 0), (17, 17)])
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg and FFprobe needed')
     def test_original_timestamp_cut_retains_the_picture_and_uses_the_right_tone(self):

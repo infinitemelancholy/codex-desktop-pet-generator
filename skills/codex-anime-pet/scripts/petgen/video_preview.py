@@ -18,6 +18,7 @@ from .webm_alpha import LOSSLESS_PLANE, VP9_OUTPUT, mux_lossless_alpha
 from .windows_paths import is_file, makedirs, native, read_text, replace, resolve
 
 FPS = 60
+_LOSSLESS_RGBA_OUTPUT = ('-pix_fmt', 'gbrap', '-strict', 'experimental', '-lossless', '1', '-colorspace', 'rgb')
 WIDTH, HEIGHT = 1920, 1080
 ALPHA_FRAME_SIZE = (456, 494)
 _ALPHA_VIDEO_FILTER = ('[0:v]split[color][alpha];[color]format=yuv420p[yuv];'
@@ -165,7 +166,8 @@ def _mux_audio(ffmpeg, picture, source, destination, *, duration, offset, end, c
 
 
 def render_video(directory, revision, output, *, action_id='idle', outfit_id=None, seconds=None,
-                 browser=None, alpha=False, frame_size=None, frame_bounds=None, yaw=0, audio_source=None):
+                 browser=None, alpha=False, frame_size=None, frame_bounds=None, yaw=0, audio_source=None,
+                 lossless_rgba=False):
     """Sample a fixed camera at 60 Hz and optionally mux the action's original media audio."""
     if seconds is not None and (not math.isfinite(seconds) or seconds <= 0 or seconds > (2**53-1)/FPS):
         raise ValueError('Video seconds must be positive and finite')
@@ -174,6 +176,7 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
     if type(yaw) not in (int, float) or not math.isfinite(yaw):
         raise ValueError('Video yaw must be a finite angle in degrees')
     yaw = (yaw + 180) % 360 - 180
+    alpha = alpha or lossless_rgba
     if alpha and audio_source is not None:
         raise ValueError('Original audio is supported for MP4 video export')
     frames_requested = None if seconds is None else math.ceil(seconds*FPS)
@@ -315,7 +318,9 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
          TemporaryFile() as errors, preview_server(target, handler=VideoHandler) as server:
         partial = Path(workspace)/('capture'+extension)
         encoding = [ffmpeg, '-v', 'error', '-nostdin', '-f', 'image2pipe', '-framerate', str(FPS), '-i', '-']
-        if alpha:
+        if lossless_rgba:
+            encoding += ['-an', *VP9_OUTPUT, *_LOSSLESS_RGBA_OUTPUT, native(partial)]
+        elif alpha:
             color_capture = Path(workspace)/'color.webm'
             alpha_capture = Path(workspace)/'alpha.webm'
             encoding += ['-filter_complex', _ALPHA_VIDEO_FILTER,
@@ -350,7 +355,7 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
             if encoder.wait(timeout=45):
                 errors.seek(0)
                 raise RuntimeError('FFmpeg video encoding failed: '+errors.read().decode(errors='replace').strip())
-            if alpha:
+            if alpha and not lossless_rgba:
                 mux_lossless_alpha(ffmpeg, color_capture, alpha_capture, partial,
                                    frames=progress['frames'], hidden=hidden)
             rendered_seconds = progress['frames']/FPS
@@ -364,6 +369,8 @@ def render_video(directory, revision, output, *, action_id='idle', outfit_id=Non
                 result['audio'] = dict(source=str(source), sourceSha256=audio_hash, sourceStartPtsMs=start_ms, mode=mode)
             if alpha:
                 result['alpha'] = True
+                if lossless_rgba:
+                    result['losslessRGBA'] = True
                 if frame_bounds is not None:
                     result['frameBounds'] = list(frame_bounds)
             result['sha256'] = sha256(partial)

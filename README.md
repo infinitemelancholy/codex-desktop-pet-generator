@@ -57,6 +57,8 @@ python $pet render-video --project "<项目目录>" --revision "<构建版本>" 
 
 有多套服装或动作时，用 `--outfit` 和 `--action` 指定。用 `--yaw` 选择导出角度。如需原声，加上 `--audio-source "<该动作登记的原片路径>"`。仅需本地预览网址时，使用 `preview --no-open`。其余命令可通过 `python $pet --help` 查看。
 
+透明成片用 `--alpha` 导出 WebM。需要保留捕获 PNG 的全部 RGB 和透明度值时，用 `--lossless-rgba`，输出为 VP9 Profile 1，文件通常更大。可用 `ffmpeg -c:v libvpx-vp9 -i <输出.webm> -pix_fmt rgba <帧-%04d.png>` 回读。Windows Edge 中直接显示视频与 Canvas 读取视频使用不同的颜色转换路径。浮窗视觉核对使用直接显示，逐像素验收使用解码回读。
+
 遇到动作中的浮点或拖出的衣片，可用 `audit-appearance` 检查具体姿势。例如下面的命令会保存该动作第 2.5 秒在正面与 45° 的透明截图。支持三角面读回的构建也会记录每个离体区域来自哪些面。
 
 ```powershell

@@ -118,6 +118,8 @@ def parser():
             if name == 'render-video':
                 command.add_argument('--output', required=True, type=Path, help='Destination MP4 or transparent WebM')
                 command.add_argument('--alpha', action='store_true', help='Render the actor with a transparent background to WebM')
+                command.add_argument('--lossless-rgba', action='store_true',
+                                     help='Export transparent WebM with lossless RGB and alpha using VP9 Profile 1')
                 command.add_argument('--action', default='idle')
                 command.add_argument('--outfit')
                 command.add_argument('--yaw', type=float, default=0, help='Fixed camera angle in degrees; whole turns wrap')
@@ -231,7 +233,7 @@ def dispatch(args):
         from .video_preview import render_video
         return render_video(args.project, args.revision, args.output, action_id=args.action,
                             outfit_id=args.outfit, seconds=args.seconds, browser=args.browser, alpha=args.alpha,
-                            yaw=args.yaw, audio_source=args.audio_source)
+                            yaw=args.yaw, audio_source=args.audio_source, lossless_rgba=args.lossless_rgba)
     if args.command == 'package':
         from .deployment import package_build
         return package_build(args.project, args.revision, args.host_id)
