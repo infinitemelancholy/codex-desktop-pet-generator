@@ -212,7 +212,8 @@ def prepare_request(directory, *, kind="missing-surfaces", character_id=None, ou
         "canonical": "Create one complete identity reference in the selected style. Keep the supplied face, hair, clothing and accessories. Do not reuse rejected art.",
         "missing-surfaces": ("Use this exact character and outfit. Match the source rest pose, head size, joint heights "
                              "and floor line. For a requested external view, draw an orthographic view at the specified "
-                             "yaw, with a transparent margin on all sides. Preserve accessories at their actual attachment "
+                             "yaw and elevation, with a transparent margin on all sides. Positive elevation looks down "
+                             "from above the character. Keep the body in its registered rest pose. Preserve accessories at their actual attachment "
                              "points through the turn. Show the features visible from that camera. For a requested inner "
                              "surface, draw the named part in isolation, including its opening, reverse face, seams and "
                              "transparent cutouts. Keep each source view or inner material on a separate image."),

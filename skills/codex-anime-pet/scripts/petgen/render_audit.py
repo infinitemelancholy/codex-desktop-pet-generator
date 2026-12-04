@@ -514,8 +514,11 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
         palms = {face for first, last in capture['protectedRanges'] for face in range(first, last)}
 
         material_samples = []
+        front_hits = Counter()
+        back_pixels = 0
         owner_array = np.asarray(owners, dtype=np.int32)
         def witnessed_frames():
+            nonlocal back_pixels
             for i, _ in enumerate(capture['plan']):
                 with Image.open(native(destination/f'{i:04d}-rgba.png')) as picture:
                     rgba = np.asarray(picture.convert('RGBA'))
@@ -544,6 +547,9 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
                                             pixels=int(n)) for (side,owner,state),n in zip(ordered,counts)]
                             failures = visible & np.isin(states, (1,2))
                             faces, hits = np.unique(ids[failures], return_counts=True)
+                            front, counts = np.unique(ids[failures & (facing == 0)], return_counts=True)
+                            front_hits.update({int(face): int(n) for face, n in zip(front, counts, strict=True)})
+                            back_pixels += int(np.count_nonzero(failures & (facing == 1)))
                             material_samples.append(dict(alphaThreshold=20, validVisiblePixels=int(visible.sum()),
                                 groups=grouped, unboundPixels=int((visible & (states==1)).sum()),
                                 unknownTexelPixels=int((visible & (states==2)).sum()),
@@ -636,6 +642,10 @@ def audit_appearance(project, revision, *, outfit=None, action_id='idle', output
             evidenceUnavailablePixels=unavailable_pixels if available else None,
             missingByOwner=sorted(unresolved.values(), key=lambda row: (-row['pixels'], row['side'], row['owner'])),
         )
+        if not performance:
+            from .reference_views import record_reference_view_plan
+            record_reference_view_plan(result, target, manifest.get('outfits', {}).get(chosen, {}).get('model'),
+                                       scene, front_hits, back_pixels)
         if owners:
             result.update(faceOwners='face-owners.i32le', faceOwnerCount=len(owners),
                           faceOwnersSha256=sha256(destination/'face-owners.i32le'))

@@ -236,7 +236,7 @@ def _write_witnesses(output, angle, retained, plan):
                                    clock=plan['plan'][index], **files[index])
     return witnesses
 
-def _analyze(receive, plan, yaws, output):
+def _analyze(receive, plan, yaws, output, *, front_hits=None):
     width, height = plan['width'], plan['height']
     shape = (height, width, 4)
     raster_bytes = width*height*4
@@ -294,6 +294,8 @@ def _analyze(receive, plan, yaws, output):
                             for code, count in failures:
                                 face = (int(code)&0xfffff)-1
                                 side = 'back' if code & 0x100000 else 'front'
+                                if front_hits is not None and side == 'front':
+                                    front_hits[face] += int(count)
                                 state = _MATERIAL_STATES[int(code)>>21]
                                 peaks[(owners[face],side,state)] += int(count)
                             if counts[1] or counts[2]:
@@ -410,7 +412,8 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
                     (plan.get('hasTransparentCoverage', False) and not plan['hasFaceIds'])):
                 raise ValueError('Invalid transparent coverage capability in exposure plan')
             source = _check_source(source_target,action_id,plan)
-            angles, audit = _analyze(receive,plan,yaws,destination)
+            front_hits = Counter()
+            angles, audit = _analyze(receive,plan,yaws,destination,front_hits=front_hits)
         material_counts = Counter()
         for angle in angles:
             material_counts.update(angle['materialPixels'] or {})
@@ -441,6 +444,12 @@ def audit_source_exposures(project, revision, *, outfit=None, action_id='idle', 
                       labelEncoding=('rgb20-face-plus-one-bit20-side-bit21-state' if plan['hasMaterialIds']
                           else 'rgb24-le-plus-one' if plan['hasFaceIds'] else None),
                       elapsedMs=round((monotonic()-began)*1000))
+        if not performance:
+            from .reference_views import record_reference_view_plan
+            back_pixels = sum(row['pixels'] for angle in angles for row in angle['materialByOwner']
+                              if row['side'] == 'back')
+            record_reference_view_plan(result, target, manifest.get('outfits', {}).get(chosen, {}).get('model'),
+                                       scene, front_hits, back_pixels)
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         result.update(status='unassessed',error=str(error))
         write_json(path,result)

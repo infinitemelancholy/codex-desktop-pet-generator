@@ -143,6 +143,18 @@ estimate, not a measured camera or proof of matching rest poses. A multiview
 hull remains a candidate until its actual geometry, animation and Codex views
 pass; creating it does not authorize installation of an unreviewed model.
 
+When an action exposes unpainted areas on a registered multiview build, run
+`audit-appearance` on its source exposures and problem angles. In the report,
+`additionalReferenceViews` ranks camera directions by how often the affected
+exterior faces appeared in the sampled action. Use its `surfaceTarget` as
+`prepare --kind missing-surfaces --surface-target` with the same outfit's
+approved art. Register the returned image and owner mask. For reverse sides,
+use the affected part from the material report to request an isolated lining.
+Compare the rebuilt candidate with the preceding build on the same action and
+on views withheld from construction. Check hands, legs and garment openings
+before using it. A covered face center predicts where to look for new paint.
+The new reference and the rendered action establish its actual coverage.
+
 When the local reconstruction has produced a validated fixed mesh/rig NPZ,
 use `build --model <model.npz>` instead of `--views`. This keeps the exact
 geometry, UV and skin across builds and actions. The NPZ fingerprint and
