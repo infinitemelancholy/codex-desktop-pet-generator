@@ -2,7 +2,11 @@
 from collections import Counter
 import math
 
+import cv2
 import numpy as np
+
+from .arm_identity import _consecutive, _single_actor
+from .source_arm_flow import _local_flow
 
 from .source_depth import MODEL_SHA256
 
@@ -23,7 +27,10 @@ def _dwp_torso(person):
 
 
 def _direction(points):
-    direction = points[:2].mean(axis=0) - points[2:].mean(axis=0)
+    return _axis_angle(points[:2].mean(axis=0) - points[2:].mean(axis=0))
+
+
+def _axis_angle(direction):
     return math.degrees(math.atan2(direction[0], -direction[1]))
 
 
@@ -131,3 +138,87 @@ def collect_torso_pair_support(frames):
         reasons['admitted'] += count
     return output, dict(framesWithAgreement=len(matches), supportedFrames=len(output), transport='source-pixels',
                         reasons=dict(reasons))
+
+
+TORSO_FLOW_KEY = 'sourceTorsoFlowToNext'
+
+
+def _flow_torso(frame):
+    person = _single_actor(frame)
+    raw = _dwp_torso(person) if person is not None else None
+    if raw is None:
+        return None
+    points, score = raw
+    joints = {joint['name']: joint for joint in person['joints']}
+    side_scores = np.minimum([joints[name]['score'] for name in LANDMARKS[:2]],
+                             [joints[name]['score'] for name in LANDMARKS[2:]])
+    sides = points[:2] - points[2:]
+    centers = points.reshape(2, 2, 2).mean(axis=1)
+    span = np.linalg.norm(centers[0] - centers[1])
+    if (max(side_scores) < .45 or score < .28
+            or np.linalg.norm(sides, axis=1).min() < .70 * span
+            or _error(_axis_angle(sides[0]), _axis_angle(sides[1])) > 15
+            or np.any(points < 0) or np.any(points >= [frame['width'], frame['height']])):
+        return None
+    return centers, score, _direction(points), span
+
+
+def check_torso_flow(before, after, before_rgb, after_rgb):
+    """Corroborate a weak shoulder-to-hip direction across two original exposures."""
+    if not _consecutive(before, after):
+        return None
+    prior, current = _flow_torso(before), _flow_torso(after)
+    if prior is None or current is None or prior[1] >= .45:
+        return None
+    start, score, angle, span = prior
+    end, _, end_angle, end_span = current
+    elapsed = after['ptsMs'] - before['ptsMs']
+    if (_error(angle, end_angle) > .42 * elapsed or not .75 <= end_span / max(span, 1e-8) <= 1.33):
+        return None
+    scale = min(1., 960. / max(after_rgb.shape[:2]))
+    if min(span, end_span) * scale < 8:
+        return None
+    images = tuple(cv2.cvtColor(cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                               if scale < 1 else image, cv2.COLOR_RGB2GRAY)
+                   for image in (before_rgb, after_rgb))
+    forward, forward_counts = _local_flow(*images, (start * scale).astype(np.float32), minimum_inliers=12)
+    reverse, reverse_counts = _local_flow(*images[::-1], (end * scale).astype(np.float32), minimum_inliers=12)
+    if not np.isfinite([forward, reverse]).all():
+        return None
+    residual = max(np.linalg.norm(forward - end * scale, axis=1).max(),
+                   np.linalg.norm(reverse - start * scale, axis=1).max())
+    residual /= min(span, end_span) * scale
+    if residual > .12:
+        return None
+    return dict(kind='pixel-tracked-source-torso-direction', sourceScore=score,
+                originalDirectionDeg=angle, nextSourceFrameId=after['sourceFrameId'],
+                centerErrorTorsoFraction=float(residual),
+                minimumInlierCounts=np.minimum(forward_counts, reverse_counts).tolist())
+
+
+def collect_torso_flow_support(frames):
+    """Use checked links only when they reach a directly observed source exposure."""
+    if not any(TORSO_FLOW_KEY in row for row in frames):
+        return {}
+    output = {}
+    anchor = None
+    next_frame = None
+    next_track = None
+    for index in reversed(range(len(frames))):
+        row = frames[index]
+        person = _single_actor(row)
+        track = person.get('actorTrackId') if person is not None else None
+        raw = _dwp_torso(person) if track else None
+        link = row.get(TORSO_FLOW_KEY)
+        if raw is not None and raw[1] >= .45:
+            anchor = row
+        elif (anchor is not None and track and track == next_track and _consecutive(row, next_frame)
+              and link is not None and link['nextSourceFrameId'] == next_frame['sourceFrameId']
+              and anchor['ptsMs'] - row['ptsMs'] <= 150. + 1e-6):
+            output[index] = dict(**link, supportMode='source-pixel-flow-to-observed-anchor',
+                                 anchorFrameIds=[anchor['sourceFrameId']],
+                                 sourceFrameId=row['sourceFrameId'], sourcePtsMs=row['ptsMs'])
+        else:
+            anchor = None
+        next_frame, next_track = row, track
+    return output

@@ -461,6 +461,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     estimator = adapter
     from .arm_identity import ArmIdentity
     from .source_arm_flow import SourceArmFlow
+    from .torso_pair_2d import TORSO_FLOW_KEY, check_torso_flow, collect_torso_flow_support
     arm_identity = ArmIdentity()
     arm_flow = SourceArmFlow()
     rows, previous, previous_boxes = [], None, []
@@ -499,6 +500,9 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
                                                 shot_id=frame.shot_id)
             boxes = [person["bbox"] for person in observation["observations"]]
             if previous is not None and previous.shot_id == frame.shot_id:
+                torso_link = check_torso_flow(rows[-1], row, previous.rgb, frame.rgb)
+                if torso_link is not None:
+                    rows[-1][TORSO_FLOW_KEY] = torso_link
                 row["camera"] = estimate_camera_motion(previous.rgb, frame.rgb, previous_boxes)
                 row["stationaryBackground"] = background_pair(previous.rgb, frame.rgb, previous_boxes + boxes)
             else:
@@ -512,16 +516,18 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
         row["observations"] = tracks["observations"]
     arm_sides = arm_identity.finish(rows)
     arm_flow_review = arm_flow.finish(rows, excluded_frame_ids=arm_sides['candidateSourceFrameIds'])
+    torso_flow_support = collect_torso_flow_support(rows)
     start = rows[0]["ptsMs"]
     duration = rows[-1]["ptsMs"] + rows[-1]["durationMs"] - start
     depth_summary = dict(mode=pose_depth, available=depth is not None,
                          matchedFrames=sum(any("worldDepthEvidence" in actor for actor in row["observations"])
                                            for row in rows))
-    torso_review = {}
+    torso_review = dict(pixelTrackedFrames=len(torso_flow_support))
     if depth is not None:
         depth_summary["estimator"] = depth.provenance
         from .torso_pair_2d import collect_torso_pair_support
-        _, torso_review = collect_torso_pair_support(rows)
+        _, cross_model_review = collect_torso_pair_support(rows)
+        torso_review.update(cross_model_review)
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
                 retargetDefaults={"wristClearance": "from-character", "planarRoot": PLANAR_ROOT_MODE},
                 poseDepth=depth_summary, armSideReview=arm_sides, sourceArmFlowReview=arm_flow_review,
@@ -1023,9 +1029,12 @@ def compile_observed_motion(frames,rig,joint_map,*,actor_track_id=None,observati
         raise ValueError('Observed motion sampleMode must be hold or source-continuous')
     continuous = sample_mode == 'source-continuous'
     torso_support = {}
-    if continuous and score_threshold == .45 and any(row.get('poseDepth', {}).get('torsoPair2DProposal') for row in frames):
-        from .torso_pair_2d import collect_torso_pair_support
-        torso_support, _ = collect_torso_pair_support(frames)
+    if continuous and score_threshold == .45:
+        from .torso_pair_2d import collect_torso_flow_support, collect_torso_pair_support
+        torso_support = collect_torso_flow_support(frames)
+        if any(row.get('poseDepth', {}).get('torsoPair2DProposal') for row in frames):
+            cross_model_support, _ = collect_torso_pair_support(frames)
+            torso_support.update(cross_model_support)
     wrist_chains = observed_wrist_bindings(rig, joint_map)
     previous=None;output=[];evidence=[];samples=[]
     breaks = {}

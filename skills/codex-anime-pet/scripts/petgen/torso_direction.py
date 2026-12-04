@@ -33,8 +33,11 @@ def _state(row, hip, shoulder):
         return 'unmeasured', inference
     if row.get('identityAmbiguous') or inference != 'detected-person' or row['detectionState'] != 'detected':
         return 'unmeasured', 'unverified-subject'
-    if row.get('sourceTorsoDirectionSupport') is not None:
-        return 'supported', 'cross-model-source-torso-direction'
+    support = row.get('sourceTorsoDirectionSupport')
+    if support is not None:
+        return 'supported', ('pixel-tracked-source-torso-direction'
+                             if support['kind'] == 'pixel-tracked-source-torso-direction'
+                             else 'cross-model-source-torso-direction')
     if any(result['parent'] == hip and result['child'] == shoulder
            for result in row.get('directionResiduals', ())):
         return 'observed', 'direct-torso-direction'

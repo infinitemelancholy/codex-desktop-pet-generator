@@ -14,7 +14,7 @@ _MIN_SCORE = .45
 _STENCIL = np.array([[x, y] for x in (-7, -4, 0, 4, 7) for y in (-7, -4, 0, 4, 7)], dtype=np.float32)
 
 
-def _local_flow(before, after, landmarks):
+def _local_flow(before, after, landmarks, minimum_inliers=(9, 12, 12)):
     points = (landmarks[:, None, :] + _STENCIL).reshape(-1, 1, 2)
     options = dict(winSize=(15, 15), maxLevel=2,
                    criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, .03))
@@ -29,7 +29,7 @@ def _local_flow(before, after, landmarks):
     counts = usable.sum(axis=1)
     locations = np.full_like(landmarks, np.nan)
     # The shoulder only checks alignment. Distal joints need stronger support because they may move.
-    for index in np.flatnonzero(counts >= np.array([9, 12, 12])):
+    for index in np.flatnonzero(counts >= minimum_inliers):
         locations[index] = landmarks[index] + np.median(offsets[index, usable[index]], axis=0)
     return locations, counts
 
