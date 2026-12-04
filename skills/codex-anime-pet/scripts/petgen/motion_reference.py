@@ -27,6 +27,7 @@ from PIL import Image, ImageSequence
 
 from .planar_root import MODE as PLANAR_ROOT_MODE, apply_planar_root, background_pair
 from .rig_motion import audit_observed_wrist_reach, observed_wrist_anchors, observed_wrist_bindings
+from .source_shots import assign_source_shots
 from .windows_paths import native, open_path, resolve
 
 
@@ -133,15 +134,8 @@ def _iter_media(path, frame_durations_ms, first_frame, last_frame):
     source = resolve(path, strict=True)
     frames = _iter_selected_frames(source, frame_durations_ms, first, last)
     count = 0
-    shot = 0
-    previous = None
     with closing(frames):
-        for frame in frames:
-            small = cv2.resize(frame.rgb, (64, 64)).astype(float) / 255
-            if previous is not None and np.mean(np.abs(small - previous)) > .32:
-                shot += 1
-            frame.shot_id = shot
-            previous = small
+        for frame in assign_source_shots(frames):
             count += 1
             yield frame
     if not count or last is not None and first + count - 1 < last:
@@ -557,9 +551,11 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
     observation.update(source=reference["origin"] + "-reference", sourceReferenceId=reference_id,
                        sourceSha256=reference["sha256"], firstFrame=first, lastFrame=last)
     write_json(destination, observation)
+    shot_starts = [row['index'] for before, row in zip(rows, rows[1:]) if before['shotId'] != row['shotId']]
     return dict(output=str(destination), referenceId=reference_id, sourceSha256=reference["sha256"],
                 firstFrame=first, lastFrame=last, frameCount=observation["frameCount"],
                 sourceStartPtsMs=observation["sourceStartPtsMs"], sourceDurationMs=observation["sourceDurationMs"],
+                sourceShotStarts=[first, *shot_starts],
                 detectedFrames=sum(row["detectionState"] == "detected" for row in rows), poseDepth=observation["poseDepth"],
                 armSideReviewFrames=observation["armSideReview"]["candidateFrames"],
                 actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}),
@@ -1188,7 +1184,9 @@ def _compile_source_segments(frames, segments, rig, mapping, **options):
                 pose['timeMs'] = pose['sourcePtsMs'] - start_pts
             if cursor:
                 observed[0]['interpolationBreakBefore'] = True
-                clip['observationEvidence'][0]['interpolationBreakBefore'] = 'reviewed-source-cut'
+                boundary = ('source-shot-boundary' if rows[0]['shotId'] != frames[cursor-1]['shotId']
+                            else 'reviewed-source-cut')
+                clip['observationEvidence'][0]['interpolationBreakBefore'] = boundary
             output.extend(observed)
             evidence.extend(clip['observationEvidence'])
         else:
@@ -1314,6 +1312,13 @@ def compile_project_motion_overrides(project_root,project_document,overrides,rig
                 or any(type(index) is not int or index<0 or index>=len(frame['observations']) for index,frame in zip(indices,frames))):
             raise ValueError('observationIndices must explicitly select one valid nonnegative index per frame')
         segments = request.get('sourceSegments')
+        if not segmented and indices is not None and len({row['shotId'] for row in frames}) > 1:
+            segments = []
+            for _, group in groupby(enumerate(frames), key=lambda item: item[1]['shotId']):
+                rows = list(group)
+                lo, hi = rows[0][0], rows[-1][0]
+                segments.append(dict(firstFrame=frames[lo].get('index', lo), lastFrame=frames[hi].get('index', hi),
+                                     observationIndices=indices[lo:hi + 1]))
         if not segmented and actor is not None and any(not row['observations'] for row in frames):
             if len({row['shotId'] for row in frames}) != 1:
                 raise ValueError('Select the performer independently in sourceSegments for a multi-shot reference')

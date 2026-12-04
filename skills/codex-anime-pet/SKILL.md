@@ -94,8 +94,10 @@ For a complete performance, inspect every shot and retain the original exposure
 times, including the final one. For filmed motion use `sampleMode:
 "source-continuous"` on the override. This preserves source poses while
 sampling the articulated rig between frames at 60 Hz. Use `hold` for intentionally
-stepped footage. Use explicit `sourceSegments` for edits, keeping one reviewed
-dancer across shots. Compare hands, body direction changes, and visible planted
+stepped footage. `analyze-motion` reports the source frame at each detected
+shot start. Review the dancer in each shot and supply `sourceSegments` or
+explicit per-frame `observationIndices`. The compiler holds the outgoing pose
+until the incoming source exposure. Compare hands, body direction changes, and visible planted
 feet at the original playback speed and check entrance and return to idle.
 For hands near the face, register visible wrists, fingertips, and eye openings
 in the same source frames. Use `faceRelativeHands` for palm targets expressed
