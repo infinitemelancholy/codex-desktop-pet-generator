@@ -156,7 +156,9 @@ When an action exposes unpainted areas on a registered multiview build, run
 `additionalReferenceViews` ranks camera directions by how often the affected
 exterior faces appeared in the sampled action. Use its `surfaceTarget` as
 `prepare --kind missing-surfaces --surface-target` with the same outfit's
-approved art. Register the returned image and owner mask. For reverse sides,
+approved art. Register the returned image and owner mask under `materialViews`
+when the existing shape and skin should be retained. These photographs
+must show the same rest pose and have calibrated orthographic cameras. For reverse sides,
 use the affected part from the material report to request an isolated lining.
 Compare the rebuilt candidate with the preceding build on the same action and
 on views withheld from construction. Check hands, legs and garment openings

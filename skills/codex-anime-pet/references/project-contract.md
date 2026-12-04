@@ -47,6 +47,16 @@ sample values preserved. Mirrored camera parity and unseen anatomy remain
 declared inferences. A watertight silhouette hull does not establish correct
 anatomy, hidden concavities, shared rest poses, or accepted animation.
 
+To add exterior paint to an existing reconstruction, put the additional
+registrations in `materialViews` alongside `views`. Each has the same reference,
+camera and owner-mask fields as a reconstruction view. Use a distinct source
+image of the character in the same rest pose for each registration.
+The builder projects these images onto fully unpainted, visible triangles.
+The source footprint must lie inside one opaque part. A triangle with no
+prior part assignment needs matching evidence from two distinct directions.
+The original geometry, skin, and part assignments are retained. The build report
+lists the number of triangles bound to each image under `supplementalExteriorFaces`.
+
 For a view with a locally uncertain silhouette, an optional
 `silhouetteTolerancePath` and `silhouetteToleranceSha256` register a
 grayscale PNG at that source's resolution. Each value is the outward

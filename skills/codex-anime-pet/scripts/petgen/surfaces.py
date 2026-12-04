@@ -99,6 +99,83 @@ def _unambiguous_vertex_owners(count, triangles, corner_owners):
     conflicts[ids[~agrees]] = True
     return owners, conflicts
 
+def _screen_cross(u, v):
+    return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+
+
+def _front_area_unoccluded(projected, face_ids):
+    # On an orthographic triangle depth is affine. The maximum depth difference
+    # over an intersection occurs at a contained vertex or an edge intersection.
+    xy = projected[..., :2]
+    edges = np.roll(xy, -1, axis=1) - xy
+    normals = np.cross(projected[:, 1] - projected[:, 0], projected[:, 2] - projected[:, 0])
+    valid = np.flatnonzero(np.abs(normals[:, 2]) >= 1e-12)
+    slopes = normals[valid, :2] / normals[valid, 2:3]
+    intercept = projected[valid, 0, 2] + np.einsum('fi,fi->f', xy[valid, 0], slopes)
+    low, high = xy.min(axis=1), xy.max(axis=1)
+    centers = (low + high) * .5
+    radii = (high - low).max(axis=1) * .5
+    near = cKDTree(centers[valid])
+    max_radius = radii[valid].max()
+    frontmost = np.ones(len(face_ids), dtype=bool)
+    for start in range(0, len(face_ids), 512):
+        faces = face_ids[start:start+512]
+        rows = near.query_ball_point(centers[faces], radii[faces] + max_radius, p=np.inf,
+                                    return_sorted=False)
+        left = np.repeat(np.arange(len(faces)), [len(row) for row in rows])
+        right = np.asarray([candidate for row in rows for candidate in row], dtype=np.intp)
+        a, b = faces[left], valid[right]
+        overlap = (a != b) & (high[a] > low[b]).all(axis=1) & (high[b] > low[a]).all(axis=1)
+        overlap &= projected[b, :, 2].max(axis=1) > projected[a, :, 2].min(axis=1) + 1e-6
+        left, right, a, b = left[overlap], right[overlap], a[overlap], b[overlap]
+
+        pa, pb = xy[a], xy[b]
+        ea, eb = edges[a], edges[b]
+        dela = pa[:, :, None, :] - pb[:, None, :, :]
+        ab_inside = (_screen_cross(eb[:, None, :, :], dela) * np.sign(normals[b, 2])[:, None, None] >= -1e-9).all(axis=2)
+        ba_inside = (_screen_cross(ea[:, :, None, :], -dela) * np.sign(normals[a, 2])[:, None, None] >= -1e-9).all(axis=1)
+        denom = _screen_cross(ea[:, :, None, :], eb[:, None, :, :])
+        nonparallel = np.abs(denom) > 1e-12
+        theta = -_screen_cross(dela, eb[:, None, :, :]) / np.where(nonparallel, denom, 1)
+        phi = -_screen_cross(dela, ea[:, :, None, :]) / np.where(nonparallel, denom, 1)
+        intersections = pa[:, :, None, :] + theta[..., None] * ea[:, :, None, :]
+        internal = nonparallel & (theta >= -1e-9) & (theta <= 1 + 1e-9) & (phi >= -1e-9) & (phi <= 1 + 1e-9)
+        points = np.concatenate((pa, pb, intersections.reshape(-1, 9, 2)), axis=1)
+        included = np.concatenate((ab_inside, ba_inside, internal.reshape(-1, 9)), axis=1)
+        ai = np.searchsorted(valid, a)
+        depth = ((intercept[right] - intercept[ai])[:, None]
+                 - np.einsum('fpi,fi->fp', points, slopes[right] - slopes[ai]))
+        frontmost[start + left[(included & (depth > 1e-6)).any(axis=1)]] = False
+    return frontmost
+
+
+def registered_camera_view(view):
+    image = np.asarray(view['rgba'])
+    owner = np.asarray(view['owner_mask'])
+    if (image.ndim != 3 or image.shape[2] != 4 or image.dtype != np.uint8
+            or owner.shape != image.shape[:2] or not np.issubdtype(owner.dtype, np.integer)
+            or np.any(owner < 0)):
+        raise ValueError('RGBA uint8 and matching nonnegative integer masks required')
+    camera = view['camera']
+    basis = np.asarray([camera['right'], camera['down'], camera['toward']], dtype=float)
+    center = np.asarray(camera['center'], dtype=float)
+    principal = np.asarray(camera['principalPoint'], dtype=float)
+    scale = float(camera['pixelsPerUnit'])
+    parity = camera.get('horizontalParity', 1)
+    if (basis.shape != (3, 3) or not np.isfinite(basis).all()
+            or not np.allclose(basis @ basis.T, np.eye(3), atol=1e-7)
+            or center.shape != (3,) or not np.isfinite(center).all()
+            or principal.shape != (2,) or not np.isfinite(principal).all()
+            or not np.isfinite(scale) or scale <= 0
+            or parity not in (-1, 1) or not np.isclose(np.linalg.det(basis), parity)):
+        raise ValueError('Explicit orthonormal orthographic camera required')
+    tolerance = view.get('silhouette_tolerance')
+    if tolerance is not None and (tolerance.shape != image.shape[:2] or tolerance.dtype != np.uint8):
+        raise ValueError('Silhouette tolerance requires one uint8 pixel distance per source pixel')
+    return dict(image=image, owner=owner, basis=basis, tolerance=tolerance,
+                center=center, principal=principal, scale=scale, parity=parity)
+
+
 def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alpha_threshold=0):
     """Return numeric mesh arrays compatible with mesh.fingerprint/save formats.
 
@@ -126,31 +203,10 @@ def build_visual_hull(views, bounds, resolution=(48, 64, 48), *, silhouette_alph
     front_index = next(index for index, view in enumerate(views) if view['view'] == 'front')
     registered, source_ids = [], set()
     for view in views:
-        image = np.asarray(view['rgba'])
-        owner = np.asarray(view['owner_mask'])
-        if (image.ndim != 3 or image.shape[2] != 4 or image.dtype != np.uint8
-                or owner.shape != image.shape[:2] or not np.issubdtype(owner.dtype, np.integer)
-                or np.any(owner < 0) or view['sourceId'] in source_ids):
-            raise ValueError('Unique source IDs, RGBA uint8 and nonnegative integer masks required')
-        camera = view['camera']
-        basis = np.asarray([camera['right'], camera['down'], camera['toward']], dtype=float)
-        center = np.asarray(camera['center'], dtype=float)
-        principal = np.asarray(camera['principalPoint'], dtype=float)
-        scale = float(camera['pixelsPerUnit'])
-        parity = camera.get('horizontalParity', 1)
-        if (basis.shape != (3, 3) or not np.isfinite(basis).all()
-                or not np.allclose(basis @ basis.T, np.eye(3), atol=1e-7)
-                or center.shape != (3,) or not np.isfinite(center).all()
-                or principal.shape != (2,) or not np.isfinite(principal).all()
-                or not np.isfinite(scale) or scale <= 0
-                or parity not in (-1, 1) or not np.isclose(np.linalg.det(basis), parity)):
-            raise ValueError('Explicit orthonormal orthographic camera required')
+        if view['sourceId'] in source_ids:
+            raise ValueError('Unique registered view source IDs required')
         source_ids.add(view['sourceId'])
-        tolerance = view.get('silhouette_tolerance')
-        if tolerance is not None and (tolerance.shape != image.shape[:2] or tolerance.dtype != np.uint8):
-            raise ValueError('Silhouette tolerance requires one uint8 pixel distance per source pixel')
-        registered.append(dict(image=image, owner=owner, basis=basis, tolerance=tolerance,
-                               center=center, principal=principal, scale=scale, parity=parity))
+        registered.append(registered_camera_view(view))
     spacing = (bounds[1]-bounds[0])/(size-1)
     axes = [np.linspace(bounds[0, i], bounds[1, i], size[i]) for i in range(3)]
     points = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)

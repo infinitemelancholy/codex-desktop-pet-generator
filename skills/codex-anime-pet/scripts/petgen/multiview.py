@@ -9,7 +9,7 @@ from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
 from .project import sha256
-from .surfaces import _frontmost_triangle_depth, _owned_chart_footprints, build_visual_hull
+from .surfaces import _front_area_unoccluded, _frontmost_triangle_depth, _owned_chart_footprints, build_visual_hull
 from .windows_paths import native, read_text, resolve
 
 
@@ -274,56 +274,6 @@ def _prefer_opaque_front_charts(hull, views, front_index):
     return len(faces)
 
 
-def _screen_cross(u, v):
-    return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
-
-
-def _front_area_unoccluded(projected, face_ids):
-    # On an orthographic triangle depth is affine. The maximum depth difference
-    # over an intersection occurs at a contained vertex or an edge intersection.
-    xy = projected[..., :2]
-    edges = np.roll(xy, -1, axis=1) - xy
-    normals = np.cross(projected[:, 1] - projected[:, 0], projected[:, 2] - projected[:, 0])
-    valid = np.flatnonzero(np.abs(normals[:, 2]) >= 1e-12)
-    slopes = normals[valid, :2] / normals[valid, 2:3]
-    intercept = projected[valid, 0, 2] + np.einsum('fi,fi->f', xy[valid, 0], slopes)
-    low, high = xy.min(axis=1), xy.max(axis=1)
-    centers = (low + high) * .5
-    radii = (high - low).max(axis=1) * .5
-    near = cKDTree(centers[valid])
-    max_radius = radii[valid].max()
-    frontmost = np.ones(len(face_ids), dtype=bool)
-    for start in range(0, len(face_ids), 512):
-        faces = face_ids[start:start+512]
-        rows = near.query_ball_point(centers[faces], radii[faces] + max_radius, p=np.inf,
-                                    return_sorted=False)
-        left = np.repeat(np.arange(len(faces)), [len(row) for row in rows])
-        right = np.asarray([candidate for row in rows for candidate in row], dtype=np.intp)
-        a, b = faces[left], valid[right]
-        overlap = (a != b) & (high[a] > low[b]).all(axis=1) & (high[b] > low[a]).all(axis=1)
-        overlap &= projected[b, :, 2].max(axis=1) > projected[a, :, 2].min(axis=1) + 1e-6
-        left, right, a, b = left[overlap], right[overlap], a[overlap], b[overlap]
-
-        pa, pb = xy[a], xy[b]
-        ea, eb = edges[a], edges[b]
-        dela = pa[:, :, None, :] - pb[:, None, :, :]
-        ab_inside = (_screen_cross(eb[:, None, :, :], dela) * np.sign(normals[b, 2])[:, None, None] >= -1e-9).all(axis=2)
-        ba_inside = (_screen_cross(ea[:, :, None, :], -dela) * np.sign(normals[a, 2])[:, None, None] >= -1e-9).all(axis=1)
-        denom = _screen_cross(ea[:, :, None, :], eb[:, None, :, :])
-        nonparallel = np.abs(denom) > 1e-12
-        theta = -_screen_cross(dela, eb[:, None, :, :]) / np.where(nonparallel, denom, 1)
-        phi = -_screen_cross(dela, ea[:, :, None, :]) / np.where(nonparallel, denom, 1)
-        intersections = pa[:, :, None, :] + theta[..., None] * ea[:, :, None, :]
-        internal = nonparallel & (theta >= -1e-9) & (theta <= 1 + 1e-9) & (phi >= -1e-9) & (phi <= 1 + 1e-9)
-        points = np.concatenate((pa, pb, intersections.reshape(-1, 9, 2)), axis=1)
-        included = np.concatenate((ab_inside, ba_inside, internal.reshape(-1, 9)), axis=1)
-        ai = np.searchsorted(valid, a)
-        depth = ((intercept[right] - intercept[ai])[:, None]
-                 - np.einsum('fpi,fi->fp', points, slopes[right] - slopes[ai]))
-        frontmost[start + left[(included & (depth > 1e-6)).any(axis=1)]] = False
-    return frontmost
-
-
 def _canonical_elevation_charts(hull, views, front_index):
     """Retain original paint on frontal faces a tilted front view also sees."""
     oblique_front = np.array([
@@ -401,7 +351,8 @@ def build_registered_views(root, project, specification, front_source):
     records = {item['id']: item for item in project['references']}
     views = []
     provenance = []
-    for item in document['views']:
+    base_count = len(document['views'])
+    for item in [*document['views'], *document.get('materialViews', [])]:
         source = records[item['referenceId']]
         if (source['characterId'] != front_source['characterId']
                 or source['outfitId'] != front_source['outfitId']
@@ -435,6 +386,12 @@ def build_registered_views(root, project, specification, front_source):
                     raise ValueError('Silhouette tolerance must be a matching 8-bit grayscale image')
                 views[-1]['silhouette_tolerance'] = np.asarray(tolerance)
             provenance[-1]['silhouetteToleranceSha256'] = item['silhouetteToleranceSha256']
+    material_views, views = views[base_count:], views[:base_count]
+    base_hashes = {row['sourceSha256'] for row in provenance[:base_count]}
+    if len({row['sourceSha256'] for row in provenance}) != len(base_hashes) + len(material_views):
+        raise ValueError('Additional material views need distinct source images')
+    for row in provenance[base_count:]:
+        row['use'] = 'exterior-material'
     front_index = next(index for index, view in enumerate(views) if view['view'] == 'front')
     front = views[front_index]
     if front['sourceId'] != front_source['id']:
@@ -473,11 +430,17 @@ def build_registered_views(root, project, specification, front_source):
         uv[selected] = (hull['source_uv'][selected] + [start+.5, .5]) / [atlas.shape[1], atlas.shape[0]]
     atlas, uv, recovered, patch_samples, extended_texels, material_evidence = _bake_partial_charts(hull, views, atlas, uv, extension)
     extended = _extend_neighbor_charts(hull, uv, recovered, extension) if extension else np.zeros_like(recovered)
+    exterior_counts = {}
+    if material_views:
+        from .exterior_material import bind_exterior_material
+        atlas, material_evidence, uv, exterior_counts = bind_exterior_material(
+            hull, recovered | extended, views, material_views, atlas, material_evidence, uv)
     back_fields, back_report = {}, []
     if 'backMaterials' in document:
         from .back_material import bind_back_materials, load_back_materials
+        exterior_ids = {row['referenceId'] for row in provenance}
         materials = load_back_materials(root, records, document['backMaterials'], specification.parent,
-                                        front_source, {view['sourceId'] for view in views}, front_view=front)
+                                        front_source, exterior_ids, front_view=front)
         atlas, uv, back_fields, back_report = bind_back_materials(hull, atlas, uv, materials)
     owners = hull['face_owners'].copy()
     confirmed = owners > 0
@@ -519,6 +482,8 @@ def build_registered_views(root, project, specification, front_source):
         alternate[angular_faces, :, 2] = angular_cutoff[:, None]
         mesh['canonical_elevation_chart'] = alternate.reshape(-1, 3)
         report['canonicalElevationFaces'] = int(len(angular_faces))
+    if material_views:
+        report['supplementalExteriorFaces'] = exterior_counts
     if back_report:
         report['backMaterials'] = back_report
     return mesh, atlas, report

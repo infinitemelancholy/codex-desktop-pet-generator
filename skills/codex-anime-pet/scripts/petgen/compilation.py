@@ -623,7 +623,7 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
             spec_root = specification.parent
             view_recipe = target / 'recipe' / 'views'
             makedirs(view_recipe, exist_ok=True)
-            for view in [*frozen_views['views'], *frozen_views.get('backMaterials', [])]:
+            for view in [*frozen_views['views'], *frozen_views.get('materialViews', []), *frozen_views.get('backMaterials', [])]:
                 reference_id = view['referenceId']
                 source_view = next(item for item in project['references'] if item['id'] == reference_id)
                 source_target = view_recipe / (reference_id+'-source.png')
