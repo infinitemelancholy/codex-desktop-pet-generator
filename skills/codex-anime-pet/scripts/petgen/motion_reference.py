@@ -461,10 +461,12 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     estimator = adapter
     from .arm_identity import ArmIdentity
     from .source_arm_flow import SourceArmFlow
+    from .leg_pair_tracking import SourceLegPairTracking
     from .source_pose_diagnostics import SOURCE_POSE_PIXELS, inspect_source_pose_pixels, review_source_pose
     from .torso_pair_2d import TORSO_FLOW_KEY, check_torso_flow, collect_torso_flow_support
     arm_identity = ArmIdentity()
     arm_flow = SourceArmFlow()
+    leg_pairs = SourceLegPairTracking()
     rows, previous, previous_boxes = [], None, []
     if pose_depth not in ("auto", "required", "off"):
         raise ValueError("pose_depth must be auto, required, or off")
@@ -496,6 +498,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
             row = dict(**frame.metadata(), **observation)
             arm_identity.observe(frame.rgb, row)
             arm_flow.observe(frame.rgb, row)
+            leg_pairs.observe(frame.rgb, row)
             if depth is not None:
                 row["poseDepth"] = depth.attach(frame.rgb, round(frame.pts_ms), row["observations"],
                                                 shot_id=frame.shot_id)
@@ -520,6 +523,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
         row["observations"] = tracks["observations"]
     arm_sides = arm_identity.finish(rows)
     arm_flow_review = arm_flow.finish(rows, excluded_frame_ids=arm_sides['candidateSourceFrameIds'])
+    leg_pair_review = leg_pairs.finish(rows)
     torso_flow_support = collect_torso_flow_support(rows)
     start = rows[0]["ptsMs"]
     duration = rows[-1]["ptsMs"] + rows[-1]["durationMs"] - start
@@ -535,6 +539,7 @@ def analyze_reference(path, *, adapter=None, frame_durations_ms=None,
     return dict(schema="petgen-motion-reference-v1", source="uploaded-reference",
                 retargetDefaults={"wristClearance": "from-character", "planarRoot": PLANAR_ROOT_MODE},
                 poseDepth=depth_summary, armSideReview=arm_sides, sourceArmFlowReview=arm_flow_review,
+                sourceLegPairTrackingReview=leg_pair_review,
                 sourcePoseReview=review_source_pose(rows),
                 **({"sourceTorsoDirectionReview": torso_review} if torso_review else {}),
                 frames=rows,frameCount=len(rows),sourceDurationMs=duration,
@@ -574,6 +579,7 @@ def analyze_project_motion(directory, reference_id, output, *, first_frame=None,
                 detectedFrames=sum(row["detectionState"] == "detected" for row in rows), poseDepth=observation["poseDepth"],
                 armSideReviewFrames=observation["armSideReview"]["candidateFrames"],
                 correctedArmFrames=observation['sourceArmFlowReview']['changedFrames'],
+                correctedLegFrames=observation['sourceLegPairTrackingReview']['changedFrames'],
                 sourcePoseReview=observation['sourcePoseReview'],
                 actorTrackIds=sorted({person["actorTrackId"] for row in rows for person in row["observations"]}),
                 **({"sourceTorsoDirectionReview": observation["sourceTorsoDirectionReview"]}
