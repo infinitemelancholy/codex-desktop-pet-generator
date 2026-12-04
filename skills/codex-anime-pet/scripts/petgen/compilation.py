@@ -129,7 +129,13 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
                                   observed_material_mask=pixels[:, :, 3] > 0)
         paint = pixels
     else:
-        mesh, paint, view_report = build_registered_views(root, project, view_specification, source)
+        explicit_binding = ('sewnOwnerPairs', 'ownerJointWeights', 'ownerWeightProfiles', 'ownerWeightBands',
+                            'bindingUnknownWeightContinuation', 'bindingWeightRegions', 'unknownWeightRegions',
+                            'surfacePartBindings', 'materialSkinSeams', 'footSkinBindings')
+        automatic_binding = not any(field in raw_descriptor for field in explicit_binding)
+        mesh, paint, view_report = build_registered_views(
+            root, project, view_specification, source,
+            binding_joints=descriptor["rigDescriptor"]["joints"] if automatic_binding else None)
     alpha_registration = registered_surface_alpha(mesh, source, view_report, frozen_header, project, root)
     inferred_material = mesh.get('inferred_material_available')
     if inferred_material is not None and (inferred_material.shape != (len(mesh['triangles']),)
@@ -201,10 +207,6 @@ def build_project(directory, image_id, descriptor_path, owner_mask_path, *, outf
         binding_mesh = dict(mesh, positions=mesh['binding_positions'],
                             source_uv=mesh['binding_positions'][:, :2],
                             vertex_owners=mesh['binding_vertex_owners'], triangles=mesh['binding_triangles'])
-        explicit_binding = ('sewnOwnerPairs', 'ownerJointWeights', 'ownerWeightProfiles', 'ownerWeightBands',
-                            'bindingUnknownWeightContinuation', 'bindingWeightRegions', 'unknownWeightRegions',
-                            'surfacePartBindings', 'materialSkinSeams', 'footSkinBindings')
-        automatic_binding = not any(field in raw_descriptor for field in explicit_binding)
         rig = build_rig(binding_mesh, rig_descriptor, projected_owners=source_owners if automatic_binding else None)
         if foot_bindings is not None:
             from .leg_binding import bind_foot_interiors

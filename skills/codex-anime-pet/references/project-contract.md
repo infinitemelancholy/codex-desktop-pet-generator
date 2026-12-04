@@ -106,6 +106,10 @@ retains the original diagnostic material for these gaps.
 For a registered multiview mesh, automatic skinning checks isolated islands
 whose assigned part lies far outside its area in the canonical owner map.
 A neighboring vertex and face must both support the same replacement part.
+Automatic skinning also checks a shared vertex when its entire ring of faces
+belongs to a different skeletal branch. A change requires visible, opaque
+source samples from two separately angled cameras. The multiview build report
+records the number of corrected vertices in `independentlyConfirmedBindingVertices`.
 Existing artist binding specifications take precedence.
 
 An author can articulate a root-bound foot with `footSkinBindings`. Map its

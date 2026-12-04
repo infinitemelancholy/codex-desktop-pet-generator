@@ -337,7 +337,7 @@ def _visible_opaque_front_charts(hull, front, candidates, min_alpha, *, continuo
     return candidates, projected[candidates, :, :2]
 
 
-def build_registered_views(root, project, specification, front_source):
+def build_registered_views(root, project, specification, front_source, *, binding_joints=None):
     """Return front-pixel binding geometry and an unscaled source atlas.
 
     Cameras remain declared estimates. A watertight silhouette intersection
@@ -404,6 +404,10 @@ def build_registered_views(root, project, specification, front_source):
     resolution = tuple(document.get('resolution', [80, 104, 72]))
     threshold = document.get('silhouetteAlphaThreshold', 0)
     hull = build_visual_hull(views, document['bounds'], resolution, silhouette_alpha_threshold=threshold)
+    rebound = 0
+    if binding_joints is not None:
+        from .anchor_evidence import correct_registered_anchors
+        rebound = correct_registered_anchors(hull, views, binding_joints)
     opaque_front_fallbacks = _prefer_opaque_front_charts(hull, views, front_index)
     angular_faces, angular_source_pixels, angular_cutoff = _canonical_elevation_charts(hull, views, front_index)
     from .view_registration import audit_view_registration
@@ -457,7 +461,7 @@ def build_registered_views(root, project, specification, front_source):
                 binding_vertex_owners=hull['binding_vertex_owners'], binding_triangles=hull['triangles'],
                 shared_grid_ids=hull['triangles'].reshape(-1), **back_fields)
     report = dict(geometryKind='inferred-orthographic-silhouette-hull',
-                  frontSourceIndex=front_index,
+                  frontSourceIndex=front_index, independentlyConfirmedBindingVertices=rebound,
                   camerasMeasured=False, sharedRestPoseEstablished=False,
                   views=provenance, registrationAudit=registration,
                   unknownMaterialFaces=int(np.count_nonzero(~hull['known_faces'])),
