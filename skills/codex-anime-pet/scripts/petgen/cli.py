@@ -21,11 +21,22 @@ def parser():
     init.add_argument('--style', default='chibi25d', choices=project.STYLES)
     init.add_argument('--name', default='Anime pet')
     commands.add_parser('inspect-host', help='Read the selected Codex pet host ID and Windows bounds')
+    image = commands.add_parser('image-model', help='Build a VRM humanoid from a registered set of image layers')
+    image.add_argument('--parts', type=Path, required=True, help='Image parts, landmarks and depth settings JSON')
+    image.add_argument('--rig', type=Path, help='Use one registered skeleton for several outfits')
+    image.add_argument('--output', type=Path, required=True)
     paint = commands.add_parser('vrm-retexture', help='Apply a PNG to an existing VRM material')
     paint.add_argument('--input', type=Path, required=True)
     paint.add_argument('--material', required=True)
     paint.add_argument('--texture', type=Path, required=True)
     paint.add_argument('--output', type=Path, required=True)
+    inspect_parts = commands.add_parser('vrm-review-parts', help='Render each part of a frozen outfit in isolation and in the full character')
+    inspect_parts.add_argument('--library', type=Path, required=True)
+    inspect_parts.add_argument('--revision', required=True)
+    inspect_parts.add_argument('--outfit', required=True)
+    inspect_parts.add_argument('--output', type=Path, required=True)
+    inspect_parts.add_argument('--action')
+    inspect_parts.add_argument('--time', type=float, default=0.)
     for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
@@ -174,7 +185,13 @@ def parser():
 
 
 def dispatch(args):
+    if args.command == 'image-model':
+        from .image_model import build
+        return build(args.parts, args.output, args.rig)
     if args.command.startswith('vrm-'):
+        if args.command == 'vrm-review-parts':
+            from .vrm_part_review import review
+            return review(args.library, args.revision, args.outfit, args.output, args.action, args.time)
         if args.command == 'vrm-retexture':
             from .vrm_material import retexture
             return retexture(args.input, args.material, args.texture, args.output)
