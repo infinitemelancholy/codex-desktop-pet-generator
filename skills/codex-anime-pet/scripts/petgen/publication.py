@@ -42,6 +42,8 @@ def selected(relative: str) -> bool:
         return False
     if relative.startswith("skills/codex-anime-pet/assets/vrm-player/"):
         return 'dist' not in path.parts and (path.suffix in {'.ts', '.json', '.md', '.html', '.css'} or path.name == '.gitignore')
+    if relative.startswith("skills/codex-anime-pet/assets/webview2-host/"):
+        return path.suffix.lower() in {'.cs', '.ps1', '.md'}
     if relative in ROOT_FILES or relative in SHOWCASE_FILES:
         return True
     if relative.startswith(SYNTHETIC_ROOT):
@@ -109,7 +111,7 @@ def export_tree(source: Path, destination: Path, report_path: Path) -> dict:
             findings.append({"path": relative, "kind": "source_link"})
             continue
         raw = Path(fs.native(path)).read_bytes()
-        if path.suffix.lower() in TEXT_SUFFIXES or path.name in ROOT_FILES:
+        if path.suffix.lower() in TEXT_SUFFIXES | {'.cs', '.ps1'} or path.name in ROOT_FILES:
             try:
                 content = raw.decode("utf-8-sig")
             except UnicodeDecodeError:

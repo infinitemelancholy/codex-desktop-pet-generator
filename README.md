@@ -108,6 +108,25 @@ python $cli vrm-native --library $library --host '<上一步的 hostId>'
 
 原生入口要求已选中的 Codex 桌宠浮窗可见。若该窗口已有自定义播放器，先通过它自己的停止入口释放浮窗。保持原生播放命令运行，在另一个终端激活新版本或执行 `vrm-rollback --library $library`。查看角色库中的 `host-status.json` 可核对浮窗实际读取的版本、服装、模型与动作哈希。停止原生播放会恢复原宿主精灵。安装为本机技能后，可在该技能的 `assets/vrm-player` 目录执行同样的 npm 构建。
 
+### 替换已有模型的一张贴图
+
+在模型的 UV 布局上绘制新 PNG，使用模型内的材质名称。命令复制原模型，写入新材质，并返回新模型和 PNG 的 SHA-256。每次从同一个基础模型生成新版本。更换图案后，可用上面的 `vrm-build` 把输出加入角色库，预览、激活和回滚使用同一个版本号。
+
+```powershell
+python $cli vrm-retexture --input '<基础模型.vrm>' --material '<发饰材质名>' --texture '<新版图案.png>' --output '<新款.vrm>'
+```
+
+### 独立桌面窗口与视频
+
+Windows x64 上能运行本地命令的 agent 可以直接启动独立的透明 WebView2 窗口。右键菜单提供换装、动作和关闭。首次启动会获取固定版本的 WebView2 SDK，运行需要系统的 Evergreen Runtime。也可将同一播放器的画面导出为带透明通道的 WebM，导出需要本机 Chromium 浏览器和 FFmpeg。
+
+```powershell
+python $cli vrm-window --library $library --revision $build.revision --outfit default
+python $cli vrm-export --library $library --revision $build.revision --outfit default --action dance --output dance.webm
+```
+
+Blender 和 VRM Add-on 用于离线编辑模型。运行 `blender --background --python-exit-code 2 --python <技能目录>/scripts/blender_vrm.py -- input.vrm editable.blend` 可保存可编辑工程，交换输入输出格式可导出 VRM。直接导入 VRM、换贴图、播放和导出视频都可独立运行。
+
 ## 许可与署名
 
 生成器源码和文档采用 [MIT 许可证](LICENSE)。鲸鱼娘由 **@infinitemelancholy** 创作，展示素材的使用范围见[示例说明](examples/quickstart/README.md)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。

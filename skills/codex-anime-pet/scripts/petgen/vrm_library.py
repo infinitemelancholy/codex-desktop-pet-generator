@@ -133,3 +133,36 @@ def preview(library, revision, port):
     with preview_server(base, port) as server:
         print(f'http://127.0.0.1:{server.server_port}/index.html?manifest=manifest.json', flush=True)
         server.serve_forever()
+
+
+def window(library, revision, outfit, size):
+    from .deployment import preview_server
+    import subprocess
+    import sys
+    from threading import Thread
+    from urllib.parse import urlencode
+    if sys.platform != 'win32':
+        raise ValueError('The standalone WebView2 window requires Windows x64')
+    library = Path(library).resolve()
+    if revision is None:
+        revision = json.loads((library/'active.json').read_bytes())['revision']
+    base, manifest = verify(library, revision)
+    params = {'manifest':'manifest.json','embedded':'1'}
+    if outfit:
+        if outfit not in manifest['outfits']:
+            raise ValueError(f'Unknown outfit: {outfit}')
+        params['outfit'] = outfit
+    with preview_server(base, 0) as server:
+        serving = Thread(target=server.serve_forever,daemon=True)
+        serving.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/index.html?'+urlencode(params)
+            entry = SKILL_ROOT/'assets/webview2-host/launch.ps1'
+            result = subprocess.run(['powershell.exe','-NoProfile','-STA','-File',str(entry),
+                                     '-Url',url,'-Width',str(size[0]),'-Height',str(size[1])])
+            if result.returncode:
+                raise RuntimeError(f'The WebView2 host exited with code {result.returncode}')
+        finally:
+            server.shutdown()
+            serving.join()
+    return dict(revision=revision,closed=True)

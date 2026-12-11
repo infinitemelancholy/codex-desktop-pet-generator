@@ -21,16 +21,31 @@ def parser():
     init.add_argument('--style', default='chibi25d', choices=project.STYLES)
     init.add_argument('--name', default='Anime pet')
     commands.add_parser('inspect-host', help='Read the selected Codex pet host ID and Windows bounds')
-    for operation in ('vrm-build', 'vrm-preview', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
+    paint = commands.add_parser('vrm-retexture', help='Apply a PNG to an existing VRM material')
+    paint.add_argument('--input', type=Path, required=True)
+    paint.add_argument('--material', required=True)
+    paint.add_argument('--texture', type=Path, required=True)
+    paint.add_argument('--output', type=Path, required=True)
+    for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
         if operation == 'vrm-build':
             cmd.add_argument('--model', nargs=2, action='append', required=True, metavar=('OUTFIT', 'FILE'))
             cmd.add_argument('--action', nargs=3, action='append', required=True, metavar=('ID', 'LABEL', 'FILE'))
-        if operation in ('vrm-preview', 'vrm-activate'):
+        if operation in ('vrm-preview', 'vrm-export', 'vrm-activate'):
             cmd.add_argument('--revision', required=True)
+        if operation == 'vrm-export':
+            cmd.add_argument('--outfit',required=True)
+            cmd.add_argument('--action',required=True)
+            cmd.add_argument('--output',type=Path,required=True)
+            cmd.add_argument('--size',nargs=2,type=int,metavar=('WIDTH','HEIGHT'),default=(1920,1080))
+            cmd.add_argument('--fps',type=int,default=60)
         if operation == 'vrm-preview':
             cmd.add_argument('--port', type=int, default=0)
+        if operation == 'vrm-window':
+            cmd.add_argument('--revision', help='Defaults to the active revision at launch')
+            cmd.add_argument('--outfit')
+            cmd.add_argument('--size', nargs=2, type=int, metavar=('WIDTH','HEIGHT'), default=(240,280))
         if operation == 'vrm-native':
             cmd.add_argument('--host', required=True)
             cmd.add_argument('--outfit')
@@ -160,11 +175,19 @@ def parser():
 
 def dispatch(args):
     if args.command.startswith('vrm-'):
+        if args.command == 'vrm-retexture':
+            from .vrm_material import retexture
+            return retexture(args.input, args.material, args.texture, args.output)
         from . import vrm_library
         if args.command == 'vrm-build':
             return vrm_library.build(args.library, args.model, args.action)
         if args.command == 'vrm-preview':
             return vrm_library.preview(args.library, args.revision, args.port)
+        if args.command == 'vrm-export':
+            from .vrm_export import export_video
+            return export_video(args.library,args.revision,args.outfit,args.action,args.output,*args.size,args.fps)
+        if args.command == 'vrm-window':
+            return vrm_library.window(args.library, args.revision, args.outfit, args.size)
         if args.command == 'vrm-native':
             from .vrm_native import watch
             return watch(args.library, args.host, args.outfit, args.size, args.port, args.stop_file)
