@@ -31,6 +31,11 @@ async function mountVrmPet(bindingConfig, options, size) {
     binding.hideHost();
     picker = PetgenActionPicker.mount({
       anchor:binding.button, scope:binding.button, position:'overlay', actions:()=>choices,
+      describeSelection: () => {
+        const {revision,outfitId,modelSha256} = player.snapshot();
+        const label = options.manifest.outfits[outfitId]?.label || outfitId;
+        return '当前版本 · '+revision+'\n'+label+' · 模型 '+modelSha256.slice(0,12);
+      },
       play: item => item.startsWith('outfit/') ? player.setOutfit(item.slice(7)) : player.play(item.slice(7))
     });
     const session = {

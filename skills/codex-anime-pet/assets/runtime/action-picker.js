@@ -3,7 +3,7 @@
   'use strict';
   const quickChat = '[data-avatar-overlay-hit-region="notification-composer"][data-avatar-overlay-material-variant="quick-chat"]';
   const normalize = text => text.trim().replace(/\s+/g, ' ').toLowerCase();
-  function mount({anchor, scope, position='inline', actions, play}) {
+  function mount({anchor, scope, position='inline', actions, play, describeSelection}) {
     const doc = anchor.ownerDocument;
     const win = doc.defaultView;
     const overlay = position === 'overlay';
@@ -25,13 +25,14 @@
       input{width:100%;border:1px solid #5d5c62;color:#fafafa;background:#303035;border-radius:7px;padding:6px 8px}
       #items{max-height:132px;overflow:auto;margin-top:4px}#items button{display:flex;gap:8px;align-items:center;width:100%;
         text-align:left;background:transparent;padding:6px 7px;border-radius:6px}#items button:hover{background:#404046}
-      small{margin-left:auto;color:#cecdd2}#feedback{font-size:11px;color:#c6c5cb;margin:3px 5px 0}
+      small{margin-left:auto;color:#cecdd2}#feedback,#selection{font-size:11px;color:#c6c5cb;margin:3px 5px 0}
+      #selection{white-space:pre-line}
       [hidden]{display:none!important}
     </style><button id="open" type="button" aria-label="动作点播" title="动作点播" aria-expanded="false" aria-controls="panel">♫</button>
     <section id="panel" role="region" aria-label="动作点播" hidden><input id="query" type="text" autocomplete="off"
-      aria-label="动作或舞蹈名称" placeholder="输入动作或舞蹈名称"><div id="items"></div><div id="feedback" role="status"></div></section>`;
+      aria-label="动作或舞蹈名称" placeholder="输入动作或舞蹈名称"><div id="items"></div><div id="feedback" role="status"></div><div id="selection" hidden></div></section>`;
     const trigger=box.querySelector('#open'), panel=box.querySelector('#panel'), input=box.querySelector('#query');
-    const list=box.querySelector('#items'), status=box.querySelector('#feedback');
+    const list=box.querySelector('#items'), status=box.querySelector('#feedback'), selection=box.querySelector('#selection');
     const popup=doc.createElement('div');
     popup.dataset.petgenActionPopup='';
     popup.style.cssText='position:fixed;z-index:2147483001;pointer-events:auto';
@@ -70,6 +71,10 @@
       if (!layoutFrame) layoutFrame=win.requestAnimationFrame(()=>{layoutFrame=0;align();});
     }
     function choices() {return actions().filter(item=>item.id!=='idle');}
+    function showSelection() {
+      selection.textContent=describeSelection?.() || '';
+      selection.hidden=!selection.textContent;
+    }
     function draw() {
       list.replaceChildren();
       const q=normalize(input.value);
@@ -82,7 +87,7 @@
         list.append(button);
       }
       status.textContent=list.childElementCount ? 'Enter 切换下一项' : (q?'未找到这个动作':'当前服装还没有点播动作');
-      align();
+      showSelection();align();
     }
     function open() {
       input.value='';popup.hidden=panel.hidden=false;trigger.setAttribute('aria-expanded','true');draw();
@@ -99,7 +104,9 @@
       input.value='';
       if(!panel.hidden)draw();
       status.textContent=item.label;
-      Promise.resolve().then(()=>play(item.id)).catch(error=>{
+      Promise.resolve().then(()=>play(item.id)).then(()=>{
+        if(ticket===serial&&!abort.signal.aborted)showSelection();
+      }).catch(error=>{
         if(ticket!==serial||abort.signal.aborted)return;
         popup.hidden=panel.hidden=false;trigger.setAttribute('aria-expanded','true');draw();
         status.textContent='播放失败 · '+(error?.message||item.label);align();
