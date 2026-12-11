@@ -37,6 +37,15 @@ def parser():
     inspect_parts.add_argument('--output', type=Path, required=True)
     inspect_parts.add_argument('--action')
     inspect_parts.add_argument('--time', type=float, default=0.)
+    solid = commands.add_parser('vrm-review-solid', help='Measure probe vertices inside a closed posed surface')
+    solid.add_argument('--library', type=Path, required=True)
+    solid.add_argument('--revision', required=True)
+    solid.add_argument('--outfit', required=True)
+    solid.add_argument('--action', required=True)
+    solid.add_argument('--times', type=float, nargs='+', required=True)
+    solid.add_argument('--solid-slots', type=int, nargs='+', required=True)
+    solid.add_argument('--probe-slots', type=int, nargs='+', required=True)
+    solid.add_argument('--output', type=Path)
     for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
@@ -191,6 +200,10 @@ def dispatch(args):
         from .image_model import build
         return build(args.parts, args.output, args.rig)
     if args.command.startswith('vrm-'):
+        if args.command == 'vrm-review-solid':
+            from .vrm_solid_review import review
+            return review(args.library, args.revision, args.outfit, args.action, args.times,
+                          args.solid_slots, args.probe_slots, args.output)
         if args.command == 'vrm-review-parts':
             from .vrm_part_review import review
             return review(args.library, args.revision, args.outfit, args.output, args.action, args.time)
