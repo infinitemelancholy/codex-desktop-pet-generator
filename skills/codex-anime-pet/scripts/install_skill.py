@@ -18,7 +18,7 @@ from petgen.project_lock import project_write_lock
 from petgen.publication import inspect_text, selected
 
 NAME = "codex-anime-pet"
-SOURCE_DIRS = ("agents/", "references/", "scripts/", "assets/runtime/", "assets/audit/")
+SOURCE_DIRS = ("agents/", "references/", "scripts/", "assets/runtime/", "assets/audit/", "assets/vrm-player/")
 
 
 def inventory(root):

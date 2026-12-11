@@ -21,6 +21,22 @@ def parser():
     init.add_argument('--style', default='chibi25d', choices=project.STYLES)
     init.add_argument('--name', default='Anime pet')
     commands.add_parser('inspect-host', help='Read the selected Codex pet host ID and Windows bounds')
+    for operation in ('vrm-build', 'vrm-preview', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
+        cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
+        cmd.add_argument('--library', type=Path, required=True)
+        if operation == 'vrm-build':
+            cmd.add_argument('--model', nargs=2, action='append', required=True, metavar=('OUTFIT', 'FILE'))
+            cmd.add_argument('--action', nargs=3, action='append', required=True, metavar=('ID', 'LABEL', 'FILE'))
+        if operation in ('vrm-preview', 'vrm-activate'):
+            cmd.add_argument('--revision', required=True)
+        if operation == 'vrm-preview':
+            cmd.add_argument('--port', type=int, default=0)
+        if operation == 'vrm-native':
+            cmd.add_argument('--host', required=True)
+            cmd.add_argument('--outfit')
+            cmd.add_argument('--size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'))
+            cmd.add_argument('--port', type=int, default=49305)
+            cmd.add_argument('--stop-file', type=Path, help='Exit and restore the sprite when this file appears')
     closure = commands.add_parser('close-limb-cuts', help='Restore the body underneath separately rigged limbs')
     closure.add_argument('--model', required=True, type=Path, help='Registered model with detached limb shells')
     closure.add_argument('--reference', required=True, type=Path, help='Corresponding uncut registered model')
@@ -143,6 +159,16 @@ def parser():
 
 
 def dispatch(args):
+    if args.command.startswith('vrm-'):
+        from . import vrm_library
+        if args.command == 'vrm-build':
+            return vrm_library.build(args.library, args.model, args.action)
+        if args.command == 'vrm-preview':
+            return vrm_library.preview(args.library, args.revision, args.port)
+        if args.command == 'vrm-native':
+            from .vrm_native import watch
+            return watch(args.library, args.host, args.outfit, args.size, args.port, args.stop_file)
+        return vrm_library.select(args.library, getattr(args, 'revision', None))
     if args.command == 'init':
         root, document = project.create_project(args.workspace, args.style, args.name)
         return dict(projectRoot=str(root), project=document)

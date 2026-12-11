@@ -82,6 +82,32 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 - **手臂前后伸展**　默认从原片的二维关节解算动作。需要比较镜头方向上的伸手或收臂时，运行 `python skills/codex-anime-pet/scripts/setup_models.py --pose-depth`，再给 `analyze-motion` 加上 `--pose-depth required`。对照原片检查手掌经过脸、领口和躯干时的前后关系。动作报告记录采用估测深度的实际帧数。
 - **源码与测试**　[命令行和构建工具](skills/codex-anime-pet/scripts/) · [浏览器与桌面播放器](skills/codex-anime-pet/assets/runtime/) · [测试](tests/) · [Windows 自动检查](.github/workflows/verify.yml)
 
+## 使用已有 VRM 角色和动作
+
+可在 Windows 本地从命令行构建 VRM 1.0 角色包。同一份 VRMA 动作可以驱动多套服装。准备带骨骼和内嵌材质的 VRM 文件、内嵌数据的 VRMA 文件，以及 Node.js 22.12 或更高版本。图片建模仍使用上面的制作入口。
+
+```powershell
+$skill = Resolve-Path 'skills/codex-anime-pet'
+$cli = Join-Path $skill 'scripts/pet.py'
+Push-Location (Join-Path $skill 'assets/vrm-player')
+npm ci
+npm run build
+Pop-Location
+$library = "$env:LOCALAPPDATA/CodexPetGenerator/my-vrm-pet"
+$build = python $cli vrm-build --library $library --model default '<角色.vrm>' --action dance '舞蹈' '<动作.vrma>' | ConvertFrom-Json
+python $cli vrm-preview --library $library --revision $build.revision
+```
+
+打开终端显示的本地预览地址。多套服装可以重复传入 `--model <服装ID> <文件>`。要更新发饰，用新模型重建，再激活刚才预览过的版本。桌面播放器使用同一份模型、动作和渲染代码，音符菜单可换装和点播。
+
+```powershell
+python $cli vrm-activate --library $library --revision $build.revision
+python $cli inspect-host
+python $cli vrm-native --library $library --host '<上一步的 hostId>'
+```
+
+原生入口要求已选中的 Codex 桌宠浮窗可见。若该窗口已有自定义播放器，先通过它自己的停止入口释放浮窗。保持原生播放命令运行，在另一个终端激活新版本或执行 `vrm-rollback --library $library`。查看角色库中的 `host-status.json` 可核对浮窗实际读取的版本、服装、模型与动作哈希。停止原生播放会恢复原宿主精灵。安装为本机技能后，可在该技能的 `assets/vrm-player` 目录执行同样的 npm 构建。
+
 ## 许可与署名
 
 生成器源码和文档采用 [MIT 许可证](LICENSE)。鲸鱼娘由 **@infinitemelancholy** 创作，展示素材的使用范围见[示例说明](examples/quickstart/README.md)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。

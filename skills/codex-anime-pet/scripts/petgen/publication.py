@@ -40,6 +40,8 @@ def selected(relative: str) -> bool:
     path = Path(relative)
     if any(part in {".git", "__pycache__", "node_modules", ".venv"} for part in path.parts):
         return False
+    if relative.startswith("skills/codex-anime-pet/assets/vrm-player/"):
+        return 'dist' not in path.parts and (path.suffix in {'.ts', '.json', '.md', '.html', '.css'} or path.name == '.gitignore')
     if relative in ROOT_FILES or relative in SHOWCASE_FILES:
         return True
     if relative.startswith(SYNTHETIC_ROOT):

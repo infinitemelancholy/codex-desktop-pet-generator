@@ -35,6 +35,12 @@ jobs:
           "PYTHONPATH=$env:LOCALAPPDATA/CodexPetGenerator/deps" >> $env:GITHUB_ENV
       - name: Run Python checks
         run: python -m pytest tests -q
+      - name: Build browser and native VRM players
+        working-directory: skills/codex-anime-pet/assets/vrm-player
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
       - name: Run player checks
         run: node --test --test-concurrency=1 tests/*.cjs
       - name: Build and render the public sample

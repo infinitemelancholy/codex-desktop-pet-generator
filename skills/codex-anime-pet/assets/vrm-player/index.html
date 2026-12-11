@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Desktop Pet Preview</title>
+</head>
+<body>
+  <main id="stage" aria-label="Desktop pet"></main>
+  <form id="controls">
+    <label>Outfit <select id="outfit"></select></label>
+    <label>Action <select id="action"></select></label>
+    <button type="submit">Play</button>
+    <button type="button" id="stop">Stop</button>
+    <output id="status" aria-live="polite"></output>
+  </form>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
