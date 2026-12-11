@@ -11,6 +11,8 @@ Create a consistent animated pet from the user's character pictures, keep privat
 
 For a rigged VRM 1.0 model and a VRMA clip, build the player once in `assets/vrm-player` with `npm ci` and `npm run build`. Run `vrm-build` for a versioned local library. Pass its revision to `vrm-preview`, `vrm-window` (standalone Windows x64), or `vrm-export`. For the selected Codex pet, use `vrm-activate` and `vrm-native`. Check its menu for the loaded revision, outfit and model digest. Use `vrm-rollback` to restore the previous revision. Apply new artwork on the existing UV layout with `vrm-retexture` before rebuilding a release. These commands can be run by any local shell-capable agent.
 
+For image-based VRM authoring, register the source views, review part ownership and place joints, then run `image-model`. Render the assembled outfit and isolated parts at the same action time with `vrm-review-parts`. [Image modeling](references/vrm-image-model.md) · [Part inspection](references/vrm-part-review.md)
+
 Start a new project in **Q版2.5D (`chibi25d`)** by default. Use **保留原比例 (`original`)** when requested. Persist the style and resume existing projects with their saved choice.
 
 Use `scripts/pet.py` as the local command entrypoint. Resolve it relative to this skill directory and read `--help` and the relevant subcommand's `--help` before invoking it. Commands include `init`, `import`, `status`, `prepare`, `analyze-motion`, `attach`, `segment`, `build`, `assemble`, `check`, `record-evidence`, `preview`, `render-video`, `package`, `review-native`, `install`, and `rollback`.

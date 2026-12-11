@@ -219,6 +219,12 @@ def build(parts_file, output, rig_file=None):
         inverseBindMatrices=mesh.accessor(inverse.transpose(0,2,1).reshape(-1,16), 'MAT4', 5126, '<f4')))
     springs = dict(spring_specs)
     summaries = []
+    digests = {}
+    def input_digest(filename):
+        path = (root / filename).resolve()
+        if path not in digests:
+            digests[path] = sha256(path)
+        return digests[path]
     regions, observed = [], []
     for part in source['parts']:
         if part.get('png'):
@@ -235,7 +241,8 @@ def build(parts_file, output, rig_file=None):
                 'depth_profile': part.get('depthProfile')}
         if part.get('sidePng'):
             opts['side_rgba'] = pixels(part['sidePng'])
-            opts['side_origin_x'] = part.get('sideOriginX')
+        if 'sideOriginX' in part:
+            opts['side_origin_x'] = part['sideOriginX']
         if part.get('surface') == 'hand':
             if len(part['bones']) != 2 or part['bones'][1] != part['handForm']['wrist']:
                 raise ValueError('Bind a hand form to its lower-arm and wrist bones')
@@ -253,6 +260,13 @@ def build(parts_file, output, rig_file=None):
         volume = {'sections': build_sections, 'drape': build_drape, 'volume': build_layer_volume}[part.get('surface', 'volume')]
         if volume is build_sections:
             opts['fullness'] = part.get('fullness')
+            opts['tip_taper'] = part.get('tipTaper')
+        if any(part.get(key) for key in ('cutoutSidePng', 'oppositeSideCutoutPng', 'observedSidePng', 'observedOppositeSidePng')):
+            if volume is not build_sections or not all(part.get(key) for key in ('wrapTexture', 'preserveFront', 'observedFrontPng')):
+                raise ValueError(f"{part['id']}: side observations require a wrapped section with registered front paint")
+            if ((part.get('oppositeSideCutoutPng') and not part.get('cutoutSidePng')) or
+                    (part.get('observedOppositeSidePng') and not part.get('observedSidePng'))):
+                raise ValueError(f"{part['id']}: supply the first side observation before its opposite")
         if volume in (build_sections, build_drape):
             opts['wrap_paint'] = part.get('wrapPaint',False)
             if part.get('wrapTexture'):
@@ -266,6 +280,14 @@ def build(parts_file, output, rig_file=None):
                     opts['observed_front'] = pixels(part['observedFrontPng'])
                 if part.get('cutoutFrontPng'):
                     opts['cutout_front'] = pixels(part['cutoutFrontPng'])[:, :, 3]
+                if part.get('cutoutSidePng'):
+                    opts['cutout_side'] = pixels(part['cutoutSidePng'])[:, :, 3]
+                if part.get('oppositeSideCutoutPng'):
+                    opts['opposite_side_cutout'] = pixels(part['oppositeSideCutoutPng'])[:, :, 3]
+                if part.get('observedSidePng'):
+                    opts['side_paint'] = pixels(part['observedSidePng'])
+                if part.get('observedOppositeSidePng'):
+                    opts['opposite_side_paint'] = pixels(part['observedOppositeSidePng'])
         region = volume(rgba, part['centerDepth'], part['thickness'], **opts)
         region['fit_to_front'] = part.get('fitToFront',True)
         region['measured_side'] = bool(part.get('sidePng'))
@@ -332,8 +354,13 @@ def build(parts_file, output, rig_file=None):
         doc['meshes'].append(dict(name=part['id'], primitives=draws))
         doc['scenes'][0]['nodes'].append(len(doc['nodes']))
         doc['nodes'].append(dict(name=part['id']+' surface',mesh=index,skin=0))
+        references = {key: input_digest(part[key]) for key in
+                      ('png','backPng','sidePng','observedFrontPng','wrapTexture','cutoutFrontPng','cutoutSidePng',
+                       'observedSidePng','observedOppositeSidePng','oppositeSideCutoutPng','fabricTexture','liningTexture')
+                      if part.get(key)}
         summaries.append(dict(part=part['id'], triangles=len(region['triangles']), bones=bones,
-                              front=sha256(root/part.get('png',source['front'])), back=sha256(root/part['backPng']) if part.get('backPng') else None))
+                              front=input_digest(part.get('png',source['front'])), back=references.get('backPng'),
+                              sources=references))
     human = {key: dict(node=keys.index(key)) for key in PARENTS if key in rest}
     meta = dict(name=source.get('name', output.stem), version='1.0', authors=[source.get('author','Local user')],
                 licenseUrl='https://vrm.dev/licenses/1.0/', avatarPermission='onlyAuthor',
@@ -349,4 +376,5 @@ def build(parts_file, output, rig_file=None):
     mesh.write(output)
     return dict(path=str(output), sha256=sha256(output), source=sha256(root/source['front']),
                 inputs=sha256(parts_file), parts=summaries, springChains=len(springs),
+                rigSha256=sha256(Path(rig_file)) if rig_file else sha256(parts_file),
                 reviewedOwnership=reviewed_pixels)

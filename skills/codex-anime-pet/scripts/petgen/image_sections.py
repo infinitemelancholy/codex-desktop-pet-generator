@@ -16,7 +16,9 @@ def _extent(mask, rows):
 
 def build_sections(front, center_depth, thickness, *, back_rgba=None, side_rgba=None, side_origin_x=None,
                    depth_profile=None, wrap_paint=False, wrap_texture=None, wrap_u=None, wrap_v=None,
-                   observed_front=None, cut_front=False, cutout_front=None, fullness=None, **_):
+                   observed_front=None, cut_front=False, cutout_front=None, cutout_side=None,
+                   side_paint=None, opposite_side_paint=None, opposite_side_cutout=None,
+                   fullness=None, tip_taper=None, **_):
     h,w = front.shape[:2]
     mask = front[:,:,3] >= 96
     ys = np.nonzero(mask)[0]
@@ -43,6 +45,13 @@ def build_sections(front, center_depth, thickness, *, back_rgba=None, side_rgba=
         confidence = np.clip(1.-gap/max(5.,h*.028),0.,1.)
         z += confidence*(side_origin_x-(front_x+rear_x)/2-z)
         rz += confidence*((rear_x-front_x)/2-rz)
+    if tip_taper is not None:
+        if not 0. < tip_taper <= 1.:
+            raise ValueError('Tip taper is a positive fraction of the section length')
+        end = np.clip((rows[-1]-rows) / max(1.,tip_taper*(rows[-1]-rows[0])), 0., 1.)
+        taper = np.maximum(.04, np.sin(end*np.pi/2))
+        radius *= taper
+        rz *= taper
     steps = 64
     theta = np.arange(steps)*2*np.pi/steps
     px = x[:,None]+radius[:,None]*np.sin(theta)
@@ -93,10 +102,31 @@ def build_sections(front, center_depth, thickness, *, back_rgba=None, side_rgba=
             confidence = (confidence*(observed_front[iy,ix,3]/255.))[:,:,None]
             wrap_texture = wrap_texture.copy()
             wrap_texture[:,:,:3] = np.rint(wrap_texture[:,:,:3]*(1.-confidence)+observed_front[iy,ix,:3]*confidence)
+            alpha = np.ones((ah, columns))
             if cut_front:
                 forward = np.clip(np.cos(phi)*3.,0.,1.)[None,:]
                 aperture = front[:, :, 3] if cutout_front is None else cutout_front
-                wrap_texture[:,:,3] = np.rint(wrap_texture[:,:,3] * (1.-forward + forward*aperture[iy,ix]/255.))
+                alpha -= forward * (1.-aperture[iy,ix]/255.)
+            if cutout_side is not None or side_paint is not None:
+                if side_origin_x is None:
+                    raise ValueError('Side artwork requires the registered side origin')
+                sx = side_origin_x - np.interp(py,rows,z)[:,None] - np.interp(py,rows,rz)[:,None]*np.cos(phi)
+                side_ix = np.clip(np.rint(sx).astype(int), 0, w-1)
+                lateral = np.clip((np.abs(np.sin(phi))-.58)/.30, 0., 1.)[None,:]
+                def sample_sides(near, far):
+                    picked = near[iy,side_ix]
+                    if far is not None:
+                        opposite = phi < 0
+                        picked[:,opposite] = far[iy,side_ix[:,opposite]]
+                    return picked
+                if cutout_side is not None:
+                    coverage = sample_sides(cutout_side, opposite_side_cutout) / 255.
+                    alpha = alpha*(1.-lateral) + coverage*lateral
+                if side_paint is not None:
+                    color = sample_sides(side_paint, opposite_side_paint)
+                    strength = (color[:,:,3]/255.*lateral)[:,:,None]
+                    wrap_texture[:,:,:3] = np.rint(wrap_texture[:,:,:3]*(1.-strength) + color[:,:,:3]*strength)
+            wrap_texture[:,:,3] = np.rint(wrap_texture[:,:,3]*alpha)
         l,r = round(columns*.25),round(columns*.75)
         result['front_rgba'] = wrap_texture[:,l:r]
         result['back_rgba'] = np.concatenate((wrap_texture[:,r:],wrap_texture[:,:l]),axis=1)

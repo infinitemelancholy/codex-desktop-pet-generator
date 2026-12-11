@@ -84,7 +84,9 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 
 ## 使用已有 VRM 角色和动作
 
-可在 Windows 本地从命令行构建 VRM 1.0 角色包。同一份 VRMA 动作可以驱动多套服装。准备带骨骼和内嵌材质的 VRM 文件、内嵌数据的 VRMA 文件，以及 Node.js 22.12 或更高版本。图片建模仍使用上面的制作入口。
+可在 Windows 本地从命令行构建 VRM 1.0 角色包。同一份 VRMA 动作可以驱动多套服装。准备带骨骼和内嵌材质的 VRM 文件、内嵌数据的 VRMA 文件，以及 Node.js 22.12 或更高版本。
+
+从图片制作 VRM 时，先对齐角色视图，标出可见部件和人体关节，再用实验命令 `image-model` 生成各套服装。已有 VRM 可直接进入下面的构建步骤。两种输入共用动作、播放器和版本库。使用 `vrm-review-parts` 可比较完整角色与单独的材质部件。[图片建模配方](skills/codex-anime-pet/references/vrm-image-model.md) · [部件检查](skills/codex-anime-pet/references/vrm-part-review.md)
 
 ```powershell
 $skill = Resolve-Path 'skills/codex-anime-pet'
