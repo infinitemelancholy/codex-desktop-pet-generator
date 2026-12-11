@@ -43,6 +43,8 @@ def parser():
         if operation == 'vrm-build':
             cmd.add_argument('--model', nargs=2, action='append', required=True, metavar=('OUTFIT', 'FILE'))
             cmd.add_argument('--action', nargs=3, action='append', required=True, metavar=('ID', 'LABEL', 'FILE'))
+            cmd.add_argument('--fit', nargs=3, action='append', default=[], metavar=('OUTFIT','ACTION','FILE'),
+                             help='Optional VRMA fitted offline to this exact model and source action')
         if operation in ('vrm-preview', 'vrm-export', 'vrm-activate'):
             cmd.add_argument('--revision', required=True)
         if operation == 'vrm-export':
@@ -197,7 +199,7 @@ def dispatch(args):
             return retexture(args.input, args.material, args.texture, args.output)
         from . import vrm_library
         if args.command == 'vrm-build':
-            return vrm_library.build(args.library, args.model, args.action)
+            return vrm_library.build(args.library, args.model, args.action, fits=args.fit)
         if args.command == 'vrm-preview':
             return vrm_library.preview(args.library, args.revision, args.port)
         if args.command == 'vrm-export':

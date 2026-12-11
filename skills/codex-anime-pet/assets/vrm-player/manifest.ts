@@ -8,7 +8,7 @@ export interface AssetRef {
 export interface PetManifest {
   revision: string
   outfits: Map<string, { label: string; model: AssetRef }>
-  actions: Map<string, { label: string; motion: AssetRef }>
+  actions: Map<string, { label: string; motion: AssetRef; fits: Map<string, AssetRef> }>
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -46,8 +46,9 @@ export function parseManifest(value: unknown, manifestUrl: string): PetManifest 
   if (modelEntries.length === 0) throw new Error('The pet manifest has no outfits')
 
   const actionEntries = Object.entries(object(actions)).map(([id, value]) => {
-    const { label, motion } = object(value)
-    return [id, { label: typeof label === 'string' ? label : id, motion: asset(motion, manifestUrl) }] as const
+    const { label, motion, fits } = object(value)
+    const fitted = Object.entries(object(fits ?? {})).map(([outfit, ref]) => [outfit, asset(ref, manifestUrl)] as const)
+    return [id, { label: typeof label === 'string' ? label : id, motion: asset(motion, manifestUrl), fits: new Map(fitted) }] as const
   })
   return { revision, outfits: new Map(modelEntries), actions: new Map(actionEntries) }
 }

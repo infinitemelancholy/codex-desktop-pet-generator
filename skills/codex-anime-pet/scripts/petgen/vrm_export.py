@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 from .deployment import PreviewHandler, preview_server
 from .project import sha256
 from .video_preview import _ALPHA_VIDEO_FILTER, _browser_path, _stop
-from .vrm_library import verify
+from .vrm_library import motion_for, verify
 from .webm_alpha import LOSSLESS_PLANE, VP9_OUTPUT, mux_lossless_alpha
 from .windows_paths import makedirs, native, read_text, replace, resolve
 
@@ -154,7 +154,7 @@ def export_video(library, revision, outfit, action, output, width=1920, height=1
                     end = json.loads(body)
                     if (progress['expected'] is None or progress['frames'] != progress['expected']
                             or end.get('action') != action
-                            or end.get('motionSha256') != manifest['actions'][action]['motion']['sha256']
+                            or end.get('motionSha256') != motion_for(manifest['actions'][action], outfit)['sha256']
                             or end.get('time') != progress['duration']):
                         raise ValueError('VRM preview did not finish at the terminal action pose')
                     progress['last'] = end['time']

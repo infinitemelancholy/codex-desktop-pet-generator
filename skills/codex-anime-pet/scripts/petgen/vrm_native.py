@@ -9,7 +9,7 @@ from .deployment import _watch_status_io
 from .native_resources import NativeResources
 from .project import SKILL_ROOT, sha256, write_json
 from .runtime_bridge import _HOST_STATE, _native_transport, _single_target
-from .vrm_library import verify
+from .vrm_library import referenced_assets, verify
 
 RUNTIME = SKILL_ROOT / 'assets/runtime'
 
@@ -29,8 +29,7 @@ def attach(stack, library, revision, host_id, outfit, size, port):
             not state['visible'] or not state['spriteVisible']):
         raise RuntimeError('The selected pet must be visible and free of another player')
     prefix = 'https://petgen.invalid/local-resource/' + uuid4().hex + '/'
-    assets = [v['model'] for v in manifest['outfits'].values()] + [v['motion'] for v in manifest['actions'].values()]
-    reader = NativeResources({prefix + entry['url']: base / entry['url'] for entry in assets})
+    reader = NativeResources({prefix + entry['url']: base / entry['url'] for entry in referenced_assets(manifest)})
     reader.install(transport)
     stack.callback(reader.close)
     for file in ('host-binding.js','action-picker.js','vrm-host.js'):

@@ -16,6 +16,7 @@ export interface PlayerSnapshot {
   modelSha256: string | null
   actionId: string | null
   motionSha256: string | null
+  sourceMotionSha256: string | null
   time: number
   duration: number
   status: PlayerStatus
@@ -91,7 +92,7 @@ export class PetPlayer {
   ) {
     this.state = {
       revision: manifest.revision, outfitId: null, modelSha256: null, actionId: null,
-      motionSha256: null, time: 0, duration: 0, status: 'loading',
+      motionSha256: null, sourceMotionSha256: null, time: 0, duration: 0, status: 'loading',
       lastCompletedActionId: null, lastCompletedTime: null, lastCompletedMotionSha256: null,
     }
     this.renderer.setClearColor(0x000000, 0)
@@ -175,9 +176,11 @@ export class PetPlayer {
     return this.enqueue(async () => {
       const entry = this.manifest.actions.get(id)
       const model = this.active
-      if (!entry || !model) throw new Error(entry ? 'No outfit is loaded' : `Unknown action: ${id}`)
-      const { bytes, sha256 } = await loadAsset(entry.motion, this.fetchResource)
-      const gltf = await this.loader.parseAsync(bytes, new URL('.', entry.motion.url).href)
+      const outfit = this.state.outfitId
+      if (!entry || !model || outfit === null) throw new Error(entry ? 'No outfit is loaded' : `Unknown action: ${id}`)
+      const resource = entry.fits.get(outfit) ?? entry.motion
+      const { bytes, sha256 } = await loadAsset(resource, this.fetchResource)
+      const gltf = await this.loader.parseAsync(bytes, new URL('.', resource.url).href)
       if (this.disposed) throw new Error('The player has been disposed')
       const motion = gltf.userData.vrmAnimations?.[0] as Parameters<typeof createVRMAnimationClip>[0] | undefined
       if (!motion) throw new Error(`Resource does not contain a VRM animation: ${id}`)
@@ -192,7 +195,8 @@ export class PetPlayer {
       action.clampWhenFinished = true
       action.play()
       this.action = action
-      Object.assign(this.state, { actionId: id, motionSha256: sha256, status: 'playing', time: 0, duration: clip.duration })
+      Object.assign(this.state, { actionId: id, motionSha256: sha256, sourceMotionSha256: entry.motion.sha256,
+        status: 'playing', time: 0, duration: clip.duration })
       this.render(0)
       this.announce()
     })
@@ -255,7 +259,7 @@ export class PetPlayer {
     this.active.vrm.humanoid.resetNormalizedPose()
     this.active.vrm.springBoneManager?.reset()
     this.idleTime = 0
-    Object.assign(this.state, { actionId: null, motionSha256: null, status: 'idle', time: 0, duration: 0 })
+    Object.assign(this.state, { actionId: null, motionSha256: null, sourceMotionSha256: null, status: 'idle', time: 0, duration: 0 })
     this.render(0)
     this.announce()
   }

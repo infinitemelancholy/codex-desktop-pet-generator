@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 
 from .deployment import PreviewHandler, preview_server
 from .video_preview import _browser_path, _stop
-from .vrm_library import parse_glb, verify
+from .vrm_library import motion_for, parse_glb, verify
 
 
 ANGLES = (0, 45, 90, 180)
@@ -392,7 +392,7 @@ def review(library, revision, outfit, output, action=None, time=0.0):
         phases = {'idle': _capture_phase(page, output, 'idle', None, time if action is None else 0, True)}
         if action is not None:
             animated = _capture_phase(page, output, 'action', action, time, False)
-            if animated['clock']['motionSha256'] != manifest['actions'][action]['motion']['sha256']:
+            if animated['clock']['motionSha256'] != motion_for(manifest['actions'][action], outfit)['sha256']:
                 raise ValueError('Browser loaded a different animation')
             phases['action'] = animated
 

@@ -17,6 +17,33 @@ def glb(extension, extras):
 
 
 class VrmActivationTests(unittest.TestCase):
+    def test_outfit_fit_rejects_stale_source_and_preserves_shared_action(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dist = root/'dist'
+            dist.mkdir()
+            for name in ('index.html', 'host.js'):
+                (dist/name).write_text('viewer')
+            model, source, fit = (root/name for name in ('actor.vrm','source.vrma','fit.vrma'))
+            model.write_bytes(glb('VRMC_vrm', {}))
+            animation = {'animations': [{'channels': []}]}
+            source.write_bytes(glb('VRMC_vrm_animation', animation))
+            basis = {'sourceSha256': vrm_library.sha256(source), 'modelSha256': vrm_library.sha256(model)}
+            fit.write_bytes(glb('VRMC_vrm_animation', {**animation,'extras': {'petgenMotionFit': basis}}))
+            library = root/'library'
+            def build():
+                return vrm_library.build(library, [('one', model), ('two', model)], [('dance', 'Dance', source)],
+                                         dist=dist, fits=[('one','dance',fit)])
+            revision = build()['revision']
+            _, manifest = vrm_library.verify(library, revision)
+            action = manifest['actions']['dance']
+            self.assertEqual(vrm_library.motion_for(action, 'one')['sha256'], vrm_library.sha256(fit))
+            self.assertEqual(vrm_library.motion_for(action, 'two')['sha256'], vrm_library.sha256(source))
+            source.write_bytes(glb('VRMC_vrm_animation', {**animation, 'extras': {'new': True}}))
+            with self.assertRaisesRegex(ValueError, 'different model or source'):
+                build()
+            self.assertEqual([item.name for item in (library/'releases').iterdir()], [revision])
+
     def test_resource_change_activation_and_rollback(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

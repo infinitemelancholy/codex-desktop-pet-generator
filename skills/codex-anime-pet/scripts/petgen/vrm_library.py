@@ -53,11 +53,17 @@ def release(library, revision):
     return base, manifest
 
 
+def referenced_assets(manifest):
+    for outfit in manifest['outfits'].values():
+        yield outfit['model']
+    for action in manifest['actions'].values():
+        yield action['motion']
+        yield from action.get('fits', {}).values()
+
+
 def verify(library, revision):
     base, manifest = release(library, revision)
-    assets = [v['model'] for v in manifest['outfits'].values()]
-    assets += [v['motion'] for v in manifest['actions'].values()]
-    listed = {a['url']: a['sha256'] for a in assets}
+    listed = {a['url']: a['sha256'] for a in referenced_assets(manifest)}
     listed.update(manifest['player'])
     for relative, expected in listed.items():
         path = (base / relative).resolve()
@@ -66,7 +72,22 @@ def verify(library, revision):
     return base, manifest
 
 
-def build(library, models, actions, dist=None):
+def motion_for(action, outfit):
+    return action.get('fits', {}).get(outfit, action['motion'])
+
+
+def freeze_asset(stage, path, suffix, extension):
+    # The validation and digest refer to the same immutable input snapshot.
+    frozen = stage / 'assets-input' / 'incoming'
+    shutil.copyfile(path, frozen)
+    document = parse_glb(frozen, extension)
+    digest = sha256(frozen)
+    relative = 'assets-input/' + digest + suffix
+    frozen.replace(stage / relative)
+    return dict(url=relative, sha256=digest), document
+
+
+def build(library, models, actions, dist=None, fits=()):
     dist = Path(dist or SKILL_ROOT / 'assets/vrm-player/dist')
     if not (dist / 'index.html').is_file() or not (dist / 'host.js').is_file():
         raise ValueError('Build the VRM player with npm ci and npm run build in assets/vrm-player')
@@ -87,17 +108,24 @@ def build(library, models, actions, dist=None):
                 name, path = row[0], Path(row[-1])
                 if not ID.fullmatch(name) or name in manifest[group]:
                     raise ValueError(f'Invalid or duplicate {group} ID: {name}')
-                # Snapshot once; validation, filename and digest refer to the same bytes.
-                frozen = stage / 'assets-input' / 'incoming'
-                shutil.copyfile(path, frozen)
-                parse_glb(frozen, extension)
-                digest = sha256(frozen)
-                relative = 'assets-input/' + digest + suffix
-                frozen.replace(stage / relative)
-                entry = {key: dict(url=relative, sha256=digest)}
+                ref, _ = freeze_asset(stage, path, suffix, extension)
+                entry = {key: ref}
                 if group == 'actions':
                     entry['label'] = row[1]
                 manifest[group][name] = entry
+        for outfit, action_id, path in fits:
+            if outfit not in manifest['outfits'] or action_id not in manifest['actions']:
+                raise ValueError(f'Unknown fitted outfit or action: {outfit}/{action_id}')
+            action = manifest['actions'][action_id]
+            bound = action.setdefault('fits', {})
+            if outfit in bound:
+                raise ValueError(f'Duplicate motion fit for {outfit}/{action_id}')
+            ref, doc = freeze_asset(stage, path, '.vrma', 'VRMC_vrm_animation')
+            basis = doc.get('extras', {}).get('petgenMotionFit', {})
+            if (basis.get('sourceSha256') != action['motion']['sha256'] or
+                    basis.get('modelSha256') != manifest['outfits'][outfit]['model']['sha256']):
+                raise ValueError(f'Motion fit was built for a different model or source clip: {outfit}/{action_id}')
+            bound[outfit] = ref
         revision = revision_for(manifest)
         manifest['revision'] = revision
         (stage / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf8')
