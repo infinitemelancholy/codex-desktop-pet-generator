@@ -1,4 +1,4 @@
-/* On-demand playback in the pet toolbar and its native quick-chat editor. */
+/* On-demand playback within the companion's music picker. */
 (function (root) {
   'use strict';
   const quickChat = '[data-avatar-overlay-hit-region="notification-composer"][data-avatar-overlay-material-variant="quick-chat"]';
@@ -124,23 +124,16 @@
         event.preventDefault();event.stopImmediatePropagation();close();trigger.focus();return;
       }
       if(event.key!=='Enter')return;
-      const editor=overlay && node.closest?.('[contenteditable="true"],input[data-avatar-overlay-composition-autofocus="true"]');
-      const chat=editor?.closest?.(quickChat);
+      if (node.closest?.(quickChat)) return;
       const fromScope=scope && (node===scope || (scope.contains(node) && !node.closest?.('input,textarea,button,[contenteditable="true"]')));
-      if(node!==input&&!chat&&!fromScope)return;
-      const value=chat?(editor.value??editor.innerText):node===input?input.value:'';
-      const item=match(value);
+      if(node!==input&&!fromScope)return;
+      const item=match(node===input?input.value:'');
       if(!item) {
         if(node===input){event.preventDefault();status.textContent='未找到这个动作';}
         return;
       }
       event.preventDefault();event.stopImmediatePropagation();
       if(event.repeat)return;
-      if(chat && value.trim()){
-        if(editor.tagName==='INPUT')editor.select();
-        else win.getSelection().selectAllChildren(editor);
-        doc.execCommand('delete');
-      }
       select(item);
     },true);
     listen(win,'pointerdown',event=>{

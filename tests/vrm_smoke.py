@@ -46,6 +46,20 @@ def check_mini(base):
               })
           }
         }""")
+        assert page.evaluate("""() => {
+          const box = document.createElement('input')
+          box.dataset.avatarOverlayCompositionAutofocus = 'true'
+          document.querySelector('[data-avatar-overlay-material-variant="quick-chat"]').append(box)
+          box.value = session.player.snapshot().outfitId
+          const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', bubbles: true, cancelable: true, composed: true
+          }))
+          const preserved = enter() && box.value === 'test'
+          box.value = ''
+          const untouched = enter()
+          box.remove()
+          return preserved && untouched
+        }""")
         initial = np.array(page.evaluate('read'))
         for kind, x, y in [('mousePressed', 140, 42), ('mouseMoved', 190, 92), ('mouseReleased', 190, 92)]:
             page.command('Input.dispatchMouseEvent', dict(type=kind, x=x, y=y, button='left',
