@@ -69,9 +69,17 @@ def register(sheet, output, *, chin=.34, hem=.76, hair=.64):
     half = np.clip((hem*1000-top)*bust/span(front)/2, 74., face*.34)
     reach = min(270., (hip-shoulder)*1.16)
     foot_x = max(34., half*.43)
-    # Move the sleeve forward by a fraction of shoulder width. Use the
-    # same translation along the full chain, including its painted layer.
+    # A flared garment can reach past the hanging forearm. Measure its
+    # smaller side so a tail on one side does not push both arms forward.
     socket_depth = min(.08*reach, .3*half)
+    cuff_height = .85*reach
+    if shoulder+cuff_height < hem*1000:
+        mid, width = section(front, (shoulder+cuff_height-top)/(hem*1000-top))
+        flare = (width/2-abs(mid-bust_x))*2*half/bust
+        overhang = flare - (half-8 + .31*cuff_height)
+        # Shift the painted layer and all three joints together. Limit
+        # the depth to keep the arm beside the skirt in profile.
+        socket_depth += np.clip(.25*overhang, 0., .04*reach)
     joints = dict(hips=[center, hip], chest=[center, shoulder+55], neck=[center, top+12],
                   upperChest=[center, shoulder+10], head=[center, top-28])
     parts = []

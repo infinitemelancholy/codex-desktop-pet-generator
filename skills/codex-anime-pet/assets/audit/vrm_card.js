@@ -26,6 +26,8 @@ layout => {
       if (relaxedArms) {
         node(side + 'UpperArm').quaternion.copy(relaxedArms[i][0])
         node(side + 'LowerArm').quaternion.copy(relaxedArms[i][1])
+        // Earlier players only store the two joint rotations.
+        node(side + 'Hand').rotation.x = relaxedArms[i][2] ?? 0
       } else {
         // Older releases carry their own immutable player.
         node(side + 'UpperArm').rotation.z = active.upperArmAngles[i]

@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen.image_fabric import build_fabric, sleeve_clearance
+from petgen.sheet_model import register
 
 
 def test_front_panel_uses_each_sleeves_flare_and_excludes_the_hand():
@@ -41,6 +42,34 @@ def test_sheet_clearance_uses_chest_depth_and_ignores_tail_and_hem():
     fit = sleeve_clearance(parts, regions, rest, .1)
     assert fit['radius'] == pytest.approx(.4)
     assert fit['arms'][0] == fit['arms'][1]
+
+
+def test_flared_skirt_leaves_room_for_hanging_arms_but_a_side_attachment_does_not(tmp_path):
+    import json
+    from PIL import Image
+
+    sheet = np.zeros((200, 400, 4), dtype=np.uint8)
+    for x in (50, 150, 250, 350):
+        sheet[5:95, x-12:x+12, 3] = 255
+        sheet[110:190, x-6:x+6, 3] = 255
+
+    def arm():
+        image, output = tmp_path/'sheet.png', tmp_path/'parts.json'
+        Image.fromarray(sheet).save(image)
+        register(image, output)
+        recipe = json.loads(output.read_bytes())
+        points = [recipe['joints']['left'+bone] for bone in ('UpperArm', 'LowerArm', 'Hand')]
+        part = next(p for p in recipe['parts'] if p['id']=='leftArm')
+        assert part['centerDepth'] == pytest.approx(points[0][2]/1000)
+        return np.asarray(points)
+
+    straight = arm()
+    sheet[50:92, 250:292, 3] = 255
+    np.testing.assert_allclose(arm(), straight)
+    sheet[50:92, 208:250, 3] = 255
+    flared = arm()
+    assert flared[0, 2] > straight[0, 2]
+    np.testing.assert_allclose(np.diff(flared, axis=0), np.diff(straight, axis=0))
 
 
 def test_garment_and_lining_keep_independent_texels_after_packing():

@@ -26,11 +26,13 @@ export interface PlayerSnapshot {
   lastCompletedMotionSha256: string | null
 }
 
+type RestArm = [upper: Quaternion, lower: Quaternion, palmRoll: number]
+
 interface ActiveModel {
   vrm: VRM
   mixer: AnimationMixer
   bounds: Box3
-  relaxedArms: [Quaternion, Quaternion][]
+  relaxedArms: RestArm[]
   expression?: Awaited<ReturnType<typeof bindFace>>
 }
 
@@ -42,12 +44,12 @@ const ARMS = [
   ['rightUpperArm', 'rightLowerArm'],
 ] as const
 
-function restArm(vrm: VRM, arm: typeof ARMS[number]): [Quaternion, Quaternion] {
+function restArm(vrm: VRM, arm: typeof ARMS[number]): RestArm {
   const at = (bone: VRMHumanBoneName) => vrm.humanoid.getNormalizedBoneNode(bone)!.getWorldPosition(new Vector3())
   const shoulder = at(arm[0]), elbow = at(arm[1])
   const upper = elbow.clone().sub(shoulder).normalize()
   if (Math.abs(upper.y) > T_POSE_TILT || Math.abs(upper.z) >= Math.abs(upper.x)) {
-    return [new Quaternion(), new Quaternion()]
+    return [new Quaternion(), new Quaternion(), 0]
   }
   const side = Math.sign(upper.x)
   const wrist = at(side > 0 ? 'leftHand' : 'rightHand')
@@ -59,17 +61,19 @@ function restArm(vrm: VRM, arm: typeof ARMS[number]): [Quaternion, Quaternion] {
   // the belly. With narrow shoulders leave space for the sleeve and cuff.
   const wrap = MathUtils.smoothstep(socket.z / reach, .08, .30)
   const narrow = 1 - MathUtils.smoothstep(Math.abs(socket.x) / reach, .22, .48)
-  // Keep the elbow low. Give a shorter forearm a little more lateral
-  // room at the cuff and bend forward, without lifting the shoulder.
+  // Put most of the bend at the elbow. On a hanging arm the upper
+  // arm goes slightly back so the wrist stays beside the hip.
   const short = 1 - MathUtils.smoothstep(lowerLength / reach, .40, .52)
-  const armAxis = new Vector3(side * (.318 + .024 * narrow), -1, .060 + .033 * narrow)
+  const armAxis = new Vector3(side * (.304 + .038 * narrow), -1, -.025 + .065 * narrow)
       .lerp(new Vector3(side * .17, -.68, .72), wrap).normalize()
-  const clearance = .222 + .020 * narrow + .085 * short
-  const lowerAxis = new Vector3(side * clearance, -1, .388 + .065 * short)
+  const clearance = .246 + .016 * narrow + .085 * short
+  const lowerAxis = new Vector3(side * clearance, -1, .177 + .045 * short)
       .lerp(new Vector3(-side * .72, -.08, .69), wrap).normalize()
   const drop = new Quaternion().setFromUnitVectors(upper, armAxis)
   const bend = new Quaternion().setFromUnitVectors(forearm.applyQuaternion(drop), lowerAxis)
-  return [drop, drop.clone().invert().multiply(bend).multiply(drop)]
+  // Turn a hanging palm partly toward the thigh. Preserve the authored
+  // palm orientation for arms that wrap around a round body.
+  return [drop, drop.clone().invert().multiply(bend).multiply(drop), -side * .45 * (1 - wrap)]
 }
 
 function applyIdle(model: ActiveModel, time: number): void {
@@ -97,7 +101,7 @@ function applyIdle(model: ActiveModel, time: number): void {
     const follow = Math.sin(1.43 * time + direction * .37 - .52)
     pose(ARMS[i][1], 0, -direction * (.033 * breath + .025 * drift),
       .018 * lag + .023 * direction * follow)?.quaternion.premultiply(relaxedArms[i][1])
-    pose(side === 'left' ? 'leftHand' : 'rightHand', .048 * drift, .035 * sway, .056 * follow)
+    pose(side === 'left' ? 'leftHand' : 'rightHand', relaxedArms[i][2] + .048 * drift, .035 * sway, .056 * follow)
   }
   if (!model.expression) vrm.expressionManager?.setValue('blink', blinkAt(time))
 }

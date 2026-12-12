@@ -46,6 +46,21 @@ def check_mini(base):
               })
           }
         }""")
+        # Both hands on the upright fixture should hang beside the hips.
+        assert page.evaluate("""() => {
+          const h = session.player.active.vrm.humanoid
+          const point = name => {
+            const bone = h.getNormalizedBoneNode(name)
+            return bone.getWorldPosition(bone.position.clone())
+          }
+          return ['left', 'right'].every(side => {
+            const s = point(side+'UpperArm'), e = point(side+'LowerArm'), w = point(side+'Hand')
+            const upper = e.clone().sub(s), lower = w.clone().sub(e)
+            const reach = upper.length() + lower.length()
+            return s.y > e.y && e.y > w.y && Math.abs(w.z-s.z) < .15*reach
+              && Math.abs(w.x-s.x) > .15*reach && upper.angleTo(lower) > .06
+          })
+        }""")
         assert page.evaluate("""() => {
           const box = document.createElement('input')
           box.dataset.avatarOverlayCompositionAutofocus = 'true'

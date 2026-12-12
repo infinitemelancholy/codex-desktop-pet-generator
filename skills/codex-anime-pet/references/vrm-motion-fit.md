@@ -15,6 +15,12 @@ The normal command fits contact and selects a continuous arm trajectory. To reus
 
 Each `--fit` accepts one outfit, action and candidate file. The build checks both input hashes in the candidate against the current model and source clip. Other outfits use the shared source clip unless they have their own fit. The live player snapshot exposes `sourceMotionSha256` for that source and `motionSha256` for the file it actually loaded. Use the version from `vrm-build` with the normal activation and rollback commands.
 
+## Resting arms
+
+For an upright T-pose, the player keeps the wrist near the hip in profile by moving the upper arm slightly back and softening the elbow. The palm turns partway toward the thigh. The amount depends on the shoulder sockets relative to reach. A round body with forward sockets keeps the arms wrapped around the belly. For humanoid cutouts the template checks the garment at cuff height. When both sides flare beyond a hanging sleeve, it moves both arm sockets and their painted layers forward by at most four additional percent of reach. A one-sided attachment does not count as skirt width. The same rest rotations drive the gallery card. Authored clips supply their own joint rotations.
+
+Review the silhouette from the front, in profile and during a full turn. Check that the cuff clears the back of the garment when the elbow swings back. The implementation uses [three.js quaternion alignment](https://github.com/mrdoob/three.js/blob/dev/src/math/Quaternion.js) and [three-vrm rest transforms](https://github.com/pixiv/three-vrm/blob/dev/packages/three-vrm-core/src/humanoid/VRMRig.ts).
+
 ## Front panels and sleeves
 
 A visible hand can emerge through a stationary coat. For [registered front panels](vrm-image-model.md), the builder stores the outer radius about the chest and six widths along each forearm in the model's `petgenSleeveFit` extras. The fitter moves the two links around that volume in chest space. It keeps the elbow from passing the wrist during correction and restores both segment lengths. This assumes a front-facing gesture and open sides. Check reaches behind the back separately. The chat templates measure merged cutouts automatically. They use front depth between shoulder and wrist, together with shoulder span, to avoid treating a wide skirt or tail as the chest. A round body keeps its original socket positions. The humanoid template moves the painted arm and its joints forward together. Neither template lengthens the limbs.
