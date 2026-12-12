@@ -63,8 +63,13 @@ def _rest_rig(model):
     visit(root, -1, np.eye(4))
     if set(names) != set(bones) or names[0] != 'hips':
         raise ValueError('Expected a connected VRM humanoid hierarchy rooted at hips')
-    return dict(joint_names=names, joint_rest=np.array(rest),
-                joint_parents=np.array(joint_parents), joint_offsets=np.array(offsets))
+    rig = dict(joint_names=names, joint_rest=np.array(rest),
+               joint_parents=np.array(joint_parents), joint_offsets=np.array(offsets))
+    boxes = document.get('extras', {}).get('petgenFootBoxes')
+    if boxes is not None:
+        rig['foot_boxes'] = np.array(boxes, float)
+        rig['foot_boxes'][:, 0, 1] *= -1
+    return rig
 
 
 def _prepare_row(row, index, image_size):
@@ -198,6 +203,7 @@ def _steady_directions(poses, timestamps, rig):
 
 def _orient_broad_feet(rotations, rig):
     """Interpret a lateral toe signal as toe-out rather than balancing on one edge."""
+    from .vrm_dance import broad_foot_axes
     names = rig['joint_names']
     for side in ('left', 'right'):
         foot = names.index(side+'Foot')
@@ -207,13 +213,7 @@ def _orient_broad_feet(rotations, rig):
             basis = rotations[:, parent] @ basis
             parent = rig['joint_parents'][parent]
         world = basis @ rotations[:, foot]
-        # From an upright, front-facing skeleton the source toe can swing
-        # through the image plane even when the sole is almost flat.
-        roll = np.arctan2(-world[:, 0, 1], world[:, 1, 1])
-        outward = np.tanh(roll)*.56
-        yaw = Rotation.from_euler('y', -outward).as_matrix()
-        level = Rotation.from_euler('z', .15*outward - roll).as_matrix()
-        rotations[:, foot] = basis.transpose(0, 2, 1) @ yaw @ level @ world
+        rotations[:, foot] = basis.transpose(0, 2, 1) @ broad_foot_axes(world)
 
 
 def build_motion(observations, model, output, *, actor_track_id=None, selection=None,
@@ -295,7 +295,8 @@ def build_motion(observations, model, output, *, actor_track_id=None, selection=
                     poses[lo:hi] = _steady_directions(poses[lo:hi], stamps[lo:hi], rig)
                     if weight_shift:
                         from .vrm_dance import articulate
-                        displacements[lo:hi] = articulate(chosen[lo:hi], poses[lo:hi], rig, score_threshold)
+                        displacements[lo:hi] = articulate(chosen[lo:hi], poses[lo:hi], rig, score_threshold,
+                                                         broad_feet=broad_feet)
         for frame, pose, cut, shift, evidence in zip(samples, poses, breaks, displacements,
                                                      motion['observationEvidence'], strict=True):
             fitted.update(evidence['fittedParentRotations'])

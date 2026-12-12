@@ -20,7 +20,73 @@ def _support_track(target, feet, contacts, seconds):
     return solve_banded((1, 1), bands, target + np.r_[drag, 0.] - np.r_[0., drag])
 
 
-def articulate(rows, poses, rig, threshold):
+def broad_foot_axes(world):
+    """Turn the toe sideways without rolling the sole onto its outer edge."""
+    roll = np.arctan2(-world[:, 0, 1], world[:, 1, 1])
+    outward = np.tanh(roll)*.56
+    return _axis('y', -outward) @ _axis('z', .15*outward - roll) @ world
+
+
+def _space_steps(worlds, rig, ankles, scale, contact, dt):
+    """Keep adjacent shoes apart, passing in depth when the source actually crosses."""
+    from scipy.ndimage import label, maximum_filter1d
+
+    names, rest = rig['joint_names'], rig['joint_rest']
+    upper, lower, feet = [[names.index(s+k) for s in ('left', 'right')]
+                          for k in ('UpperLeg', 'LowerLeg', 'Foot')]
+    hips = (worlds[:, 0] @ (rest[upper]-rest[0]).T).transpose(0, 2, 1)
+    legs = sum(np.einsum('nsij,sj->nsi', worlds[:, a], rest[b]-rest[a])
+               for a, b in [(upper, lower), (lower, feet)])
+    # Project the two measured footprints after the final toe-out rotation.
+    axes = broad_foot_axes(worlds[:, feet].reshape(-1, 3, 3)).reshape(len(worlds), 2, 3, 3)
+    centres, radii = rig['foot_boxes'].transpose(1, 0, 2)
+    shoes = hips + legs + np.einsum('nsij,sj->nsi', axes, centres)
+    gap = shoes[:, 0] - shoes[:, 1]
+    extent = np.sqrt(np.einsum('nsij,sj->nsi', axes**2, radii**2)).sum(axis=1)
+    width, height, depth = extent.T
+    near = np.clip((1.08-np.abs(gap[:, 1])/height)/.45, 0., 1.)
+
+    # Group each pass before deciding which foot comes forward. The ankle
+    # nearer the bottom of the frame is a depth cue, not a depth measurement.
+    crossed = ankles[:, 1, 0]-ankles[:, 0, 0] > .035*scale
+    span = maximum_filter1d(crossed, size=2*round(.12/dt)+1)
+    events, count = label(span)
+    lead = np.bincount(events, weights=crossed*(ankles[:, 0, 1]-ankles[:, 1, 1]))
+    order = np.where(lead >= 0, 1., -1.)
+    order[0] = 0.
+    # A wide stance may only bring the toes together during a crossing.
+    # Size each step from the closest approach reached by this character.
+    reach = np.zeros(count+1)
+    np.maximum.at(reach, events, np.clip(1.-(np.maximum(gap[:, 0], 0.)/width)**2, 0., 1.))
+    advance = gaussian_filter1d((order*np.sqrt(reach))[events], .082/dt, mode='nearest')
+    passing = gaussian_filter1d(crossed.astype(float), .065/dt, mode='nearest').clip(0, .76)/.76
+    sideways = np.maximum(0., 1.04*width-gap[:, 0])*(1.-passing)
+    forward = advance*np.maximum(0., depth-np.sign(advance)*gap[:, 2])
+    correction = np.column_stack((sideways, forward))*near[:, None]
+    correction = gaussian_filter1d(correction, .037/dt, axis=0, mode='nearest')
+
+    # Leave more of the adjustment to the free foot. Rotate the whole bent
+    # chain so neither segment changes length and the sole keeps its heading.
+    share = .5+.27*gaussian_filter1d(contact[:, 1]-contact[:, 0], .071/dt, mode='nearest')
+    length = np.maximum(np.linalg.norm(legs, axis=2), 1e-9)
+    # Fade out near horizontal kicks so an already extended leg stays put.
+    fraction = np.clip((legs[:, :, 1]/length-.28)/.45, 0., 1.)*np.column_stack((share, share-1))
+    horizontal = legs[:, :, ::2] + fraction[:, :, None]*correction[:, None, :]
+    ratio = np.linalg.norm(horizontal, axis=2)/length
+    target = legs.copy()
+    target[:, :, ::2] = horizontal/np.maximum(1., ratio/.97)[:, :, None]
+    target[:, :, 1] = length*np.sqrt(1.-np.minimum(.97, ratio)**2)
+    target[fraction == 0] = legs[fraction == 0]
+    axis = np.cross(legs, target)
+    sine = np.linalg.norm(axis, axis=2)
+    angle = np.arctan2(sine, (legs*target).sum(axis=2))
+    turns = axis*(angle/np.maximum(sine, 1e-12))[:, :, None]
+    swing = Rotation.from_rotvec(turns.reshape(-1, 3)).as_matrix().reshape(len(legs), 2, 3, 3)
+    worlds[:, upper] = swing @ worlds[:, upper]
+    worlds[:, lower] = swing @ worlds[:, lower]
+
+
+def articulate(rows, poses, rig, threshold, *, broad_feet=False):
     """Express the selected dancer's balance in target leg lengths, preserving exposure times."""
     names, parents, rest = rig['joint_names'], rig['joint_parents'], rig['joint_rest']
     times = np.array([r['ptsMs'] for r in rows], float) / 1000
@@ -108,6 +174,10 @@ def articulate(rows, poses, rig, threshold):
         for name, ratio in [('UpperLeg', .85), ('LowerLeg', -1.07)]:
             i = bone(name)
             worlds[:,i] = worlds[:,i] @ _axis('x', ratio*bend)
+    speed = np.linalg.norm(np.gradient(ankles, times, axis=0), axis=2)/scale
+    contact = np.exp(-((floor[:,None]-ankles[:,:,1])/(.067*scale))**2-(speed/.53)**2)
+    if broad_feet and 'foot_boxes' in rig:
+        _space_steps(worlds, rig, ankles, scale, contact, dt)
     # Preserve untracked descendants in their parent's local frame.
     positions = np.zeros((len(rows), len(names), 3))
     for i, parent in enumerate(parents):
@@ -121,8 +191,6 @@ def articulate(rows, poses, rig, threshold):
         positions[:,i] = positions[:,parent] + worlds[:,parent] @ rig['joint_offsets'][i]
 
     foot = positions[:,feet]
-    speed = np.linalg.norm(np.gradient(ankles, times, axis=0), axis=2)/scale
-    contact = np.exp(-((floor[:,None]-ankles[:,:,1])/(.067*scale))**2-(speed/.53)**2)
     target = (hips[:,0]-smooth(ankles[:,:,0].mean(axis=1), .38)) * length/scale
     travel = _support_track(target, foot[:,:,0], contact, np.diff(times))
     shift = .34*length*np.tanh(travel/(.34*length))

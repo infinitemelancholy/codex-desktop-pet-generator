@@ -245,6 +245,7 @@ def build(parts_file, output, rig_file=None):
         inverseBindMatrices=mesh.accessor(inverse.transpose(0,2,1).reshape(-1,16), 'MAT4', 5126, '<f4')))
     springs = dict(spring_specs)
     summaries = []
+    soles = {'left': [], 'right': []}
     digests = {}
     def input_digest(filename):
         path = (root / filename).resolve()
@@ -368,7 +369,15 @@ def build(parts_file, output, rig_file=None):
         positions = np.einsum('nw,nwi->ni',weights,bound)
         normals = np.einsum('nw,nwij,nj->ni',weights,rotation_array[ids],source_normals)
         normals /= np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1.e-10)
-        a = dict(POSITION=mesh.accessor((positions-origin)*units,'VEC3',5126,'<f4',34962,True),
+        vertices = (positions-origin)*units
+        for side, cloud in soles.items():
+            foot = side+'Foot'
+            if foot in bones or side+'Toes' in bones:
+                indices = [keys.index(k) for k in (foot, side+'Toes') if k in keys]
+                mask = (weights * np.isin(ids, indices)).sum(axis=1) >= .5
+                if mask.any():
+                    cloud.append(vertices[mask]-world[keys.index(foot)])
+        a = dict(POSITION=mesh.accessor(vertices,'VEC3',5126,'<f4',34962,True),
                  NORMAL=mesh.accessor(normals*[1.,-1.,1.], 'VEC3',5126,'<f4',34962),
                  TEXCOORD_0=mesh.accessor(region['uv'],'VEC2',5126,'<f4',34962),
                  JOINTS_0=mesh.accessor(ids,'VEC4',5123,'<u2',34962),
@@ -403,6 +412,14 @@ def build(parts_file, output, rig_file=None):
         summaries.append(dict(part=part['id'], triangles=len(region['triangles']), bones=bones,
                               front=input_digest(part.get('png',source['front'])), back=references.get('backPng'),
                               sources=references))
+    # Retargeters need the actual foot volume, including parts bound to the toes.
+    if all(soles.values()):
+        boxes = []
+        for cloud in soles.values():
+            points = np.concatenate(cloud)
+            low, high = points.min(axis=0), points.max(axis=0)
+            boxes.append([((low+high)/2).tolist(), ((high-low)/2).tolist()])
+        doc['extras'] = dict(petgenFootBoxes=boxes)
     human = {key: dict(node=keys.index(key)) for key in PARENTS if key in rest}
     meta = dict(name=source.get('name', output.stem), version='1.0', authors=[source.get('author','Local user')],
                 licenseUrl='https://vrm.dev/licenses/1.0/', avatarPermission='onlyAuthor',

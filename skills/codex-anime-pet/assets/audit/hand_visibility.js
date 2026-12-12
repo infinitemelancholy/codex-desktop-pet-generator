@@ -50,6 +50,44 @@ async () => {
     return [left, right, edge]
   }
 
+  // Independently measure the deformed foot surfaces, including the toes.
+  // Projected overlap alone is normal when one foot passes in front of the other.
+  const feet = sides.map(side => rig.getRawBoneNode(side+'Foot'))
+  const role = new Map()
+  feet.forEach((node, side) => node.traverse(child => role.set(child, side)))
+  const soles = feet.map(() => [])
+  for (const {mesh} of reviewMeshes) {
+    if (!mesh.isSkinnedMesh) continue
+    const {skinIndex, skinWeight} = mesh.geometry.attributes
+    const side = mesh.skeleton.bones.map(bone => role.get(bone))
+    for (const i of new Set(mesh.geometry.index.array)) {
+      const weights = [0, 0]
+      for (let j=0; j<4; j++) {
+        const k = side[skinIndex.getComponent(i,j)]
+        if (k !== undefined) weights[k] += skinWeight.getComponent(i,j)
+      }
+      if (Math.max(...weights) >= .5) soles[weights[0] > weights[1] ? 0 : 1].push([mesh, i])
+    }
+  }
+  const boxes = feet.map(() => player.active.bounds.clone())
+  const point = feet[0].position.clone()
+  function volume(box) {
+    box.getSize(point)
+    return point.x * point.y * point.z
+  }
+  function footOverlap() {
+    boxes.forEach((box, side) => {
+      box.makeEmpty()
+      for (const [mesh, i] of soles[side]) {
+        mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld)
+        box.expandByPoint(point)
+      }
+    })
+    const smaller = Math.min(...boxes.map(volume))
+    if (!smaller) throw new Error('Expected two modeled foot surfaces for the chat review')
+    return volume(boxes[0].intersect(boxes[1])) / smaller
+  }
+
   const segments = sides.flatMap(side => ['UpperArm', 'LowerArm', 'UpperLeg', 'LowerLeg'].map(
     (bone, i) => [bone, ['LowerArm', 'Hand', 'LowerLeg', 'Foot'][i]]
       .map(key => rig.getNormalizedBoneNode(side+key))))
@@ -67,7 +105,7 @@ async () => {
       isolated.value = true
       player.renderer.render(player.scene, player.camera)
       const [leftMask, rightMask] = read()
-      return [left, right, leftMask, rightMask, edge, drift]
+      return [left, right, leftMask, rightMask, edge, drift, footOverlap()]
     })
   }
   return [width, gl.drawingBufferHeight]

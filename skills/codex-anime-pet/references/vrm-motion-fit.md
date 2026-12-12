@@ -21,6 +21,10 @@ For video observations, `vrm-reference-motion --weight-shift` smooths joint dire
 
 Design references include [Animated Drawings' joint mapping](https://github.com/facebookresearch/AnimatedDrawings/blob/main/animated_drawings/model/retargeter.py), [KalidoKit's hip solver](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcHips.ts) and [Deep Motion Editing's foot contact handling](https://github.com/DeepMotionEditing/deep-motion-editing/blob/master/retargeting/models/IK.py).
 
+Generated image models store each shoe's local centre and half extents in `extras.petgenFootBoxes`, left then right, in metres relative to the ankle. With both options enabled, the solver uses these dimensions to give adjacent feet lateral clearance. During a crossing, the ankle heights help estimate which foot passes in front. The solver rotates each bent leg without stretching it and keeps the sole heading. Earlier models and imported rigs without these measurements retain the previous foot behaviour. The rotation uses the same rigid-chain principle as the [Three.js IK example](https://github.com/mrdoob/three.js/blob/dev/examples/webgl_animation_skinning_ik.html) and [solver](https://github.com/mrdoob/three.js/blob/dev/examples/jsm/animation/CCDIKSolver.js).
+
+The chat check measures axis-aligned boxes around the deformed foot surfaces, including toes. `maxFootBoxOverlap` is the largest shared volume divided by the smaller box volume. `footOverlapFrames` counts samples above 20%. Inspect the flagged times in playback. Rounded surfaces can clear one another while the boxes overlap.
+
 ## Foreground selection in chat
 
 The chat flow keeps a source-frame index map for one continuous full-body track. The candidate needs visible torso landmarks in every frame of a single shot and central, full-body coverage in at least 90% of frames. Competing foreground detections, an abrupt torso displacement or another box covering the torso centre require review. Check the automatic map in the render directory against the video. An explicit track or frame map on the render command overrides automatic selection.

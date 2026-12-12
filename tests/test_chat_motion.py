@@ -7,7 +7,7 @@ from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen.chat import _foreground_track
-from petgen.vrm_dance import _support_track
+from petgen.vrm_dance import _space_steps, _support_track
 from petgen.vrm_export import frame_count
 from petgen.vrm_reference_motion import _steady_directions
 
@@ -33,6 +33,27 @@ class ChatMotionTest(unittest.TestCase):
         self.assertEqual(frame_count(float(np.float32(149 / 30)), 60), 298)
         self.assertEqual(frame_count(30., 60), 1800)
         self.assertEqual(frame_count(4.968, 60), 299)
+
+    def test_joined_feet_and_crossed_feet_use_different_axes(self):
+        rig = dict(joint_names=['hips', 'leftUpperLeg', 'leftLowerLeg', 'leftFoot',
+                               'rightUpperLeg', 'rightLowerLeg', 'rightFoot'],
+                   joint_rest=np.array([[0, 0, 0], [.1, 0, 0], [.1, .35, 0], [.1, .7, 0],
+                                        [-.1, 0, 0], [-.1, .35, 0], [-.1, .7, 0]]),
+                   foot_boxes=np.array([[[0, 0, 0], [.085, .08, .12]]]*2))
+        count = 33
+        worlds = np.tile(np.eye(3), (count, 7, 1, 1))
+        worlds[:, 1:3] = Rotation.from_euler('z', .18).as_matrix()
+        worlds[:, 4:6] = Rotation.from_euler('z', -.18).as_matrix()
+        ankles = np.tile([[2., 100.], [-2., 98.]], (count, 1, 1))
+        ankles[12:21, 0, 0] = -20.
+        _space_steps(worlds, rig, ankles, 100., np.zeros((count, 2)), 1/30)
+        left, right = worlds[:, 1] @ [0, .7, 0], worlds[:, 4] @ [0, .7, 0]
+        gap = left-right+[.2, 0, 0]
+        self.assertGreater(gap[0, 0], .17)
+        self.assertLess(gap[16, 0], 0)
+        self.assertGreater(gap[16, 2], .2)
+        np.testing.assert_allclose(np.linalg.norm(left, axis=1), .7)
+        np.testing.assert_allclose(np.linalg.norm(right, axis=1), .7)
 
     def test_weight_transfer_follows_only_the_supporting_foot(self):
         feet = np.column_stack((np.linspace(0, .1, 31), np.linspace(.2, 0, 31)))
