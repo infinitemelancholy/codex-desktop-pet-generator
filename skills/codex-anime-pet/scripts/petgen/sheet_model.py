@@ -107,11 +107,9 @@ def register(sheet, output, *, chin=.34, hem=.76, hair=.64):
     solid('outfit', front, ['hips','spine','chest','upperChest'], center-bust_x*sx, top,
           sx*(front[2]-front[0]), hem*1000-top, 0., half*2.08, back=rear,
           profile=[[0,0,.91],[.27,0,.83],[.65,0,1.02],[1,0,1.42]])
-    sx = face/face_width
-    solid('head', head, ['head'], center-head_x*sx, 0., (head[2]-head[0])*sx, scale*span(head),
-          18., face*.76, back=locks)
-    # A projecting curl is often illustrated on both views. The front owns
-    # anything above the continuous crown. Seat the rear hair at the same level.
+    # A cropped haircut has a single skull. Its rear view belongs on the
+    # other side of that solid, or the ears and nape appear twice in profile.
+    # For longer hair, align the two crowns before mapping the head's back.
     def crown_top(box):
         x, y, end, bottom = box
         width = mask[y:bottom, x:end].sum(axis=1)
@@ -123,10 +121,21 @@ def register(sheet, output, *, chin=.34, hem=.76, hair=.64):
         locks = [locks[0], locks[1]+start, *locks[2:]]
     else:
         offset = 4.
-    crown_x, crown = section(locks, min(.49, chin*.55/hair))
-    sx = min(face*1.08/crown, face*2.30/(locks[2]-locks[0]))
-    solid('hair', locks, ['head'], center-crown_x*sx, offset, (locks[2]-locks[0])*sx, hair*1000-offset,
-          -face*.23, face*.48, profile=[[0,.05,.65],[.32,0,1],[.7,-.045,.63],[1,-.048,.4]])
+    head_height = scale*span(head)
+    hair_height = hair*1000 - offset
+    long_hair = hair > chin
+    rear_head = locks
+    if long_hair:
+        fraction = min(1., (head_height-offset)/hair_height)
+        rear_head = [*locks[:3], locks[1]+round(span(locks)*fraction)]
+    sx = face/face_width
+    solid('head', head, ['head'], center-head_x*sx, 0., (head[2]-head[0])*sx, head_height,
+          18., face*(.76 if long_hair else .85), back=rear_head)
+    if long_hair:
+        crown_x, crown = section(locks, min(.49, chin*.55/hair))
+        sx = min(face*1.08/crown, face*2.30/(locks[2]-locks[0]))
+        solid('hair', locks, ['head'], center-crown_x*sx, offset, (locks[2]-locks[0])*sx, hair_height,
+              -face*.23, face*.48, profile=[[0,.05,.65],[.32,0,1],[.7,-.045,.63],[1,-.048,.4]])
     recipe = dict(front=str(sheet), imageSize=list(mask.shape[::-1]), heightPixels=1000,
                   groundY=1000, joints=joints, parts=parts)
     write_json(output, recipe)
@@ -261,5 +270,16 @@ def volume(atlas, part, height):
         if affected.any():
             near = distance_transform_edt(void, return_distances=False, return_indices=True)
             uv[affected] = (near[:, iy[affected], ix[affected]][::-1].T+.5)/size
+        # At a grazing angle a one-pixel ink outline can cover an entire
+        # sleeve. Sample just inside the contour on side-facing vertices.
+        # Keep thin wisps and fingers whose nearest solid patch is far away.
+        margin = np.clip(min(size)*.026, 2., 7.)
+        depth = distance_transform_edt(np.pad(~void, 1))[1:-1, 1:-1]
+        if depth.max() > margin:
+            distance, nearest = distance_transform_edt(depth <= margin, return_indices=True)
+            ix, iy = np.clip((uv*size).astype(int), 0, size-1).T
+            inset = ((np.abs(region['normals'][:, 0]) > .5) & (depth[iy, ix] <= margin)
+                     & (distance[iy, ix] < margin*1.55))
+            uv[inset] = (nearest[:, iy[inset], ix[inset]][::-1].T+.5)/size
         region[face+'_uv'] = uv
     return region
