@@ -90,7 +90,7 @@ def _prepare_row(row, index, image_size):
     return {**row, 'observations': [{**person, 'joints': list(joints.values())}]}
 
 
-def _write_vrma(output, rig, times, locals_, source):
+def _write_vrma(output, rig, times, locals_, source, travel=None):
     names = rig['joint_names']
     parents = rig['joint_parents']
     nodes = [{'name': name, 'translation': (_BASIS @ offset).tolist()}
@@ -123,6 +123,10 @@ def _write_vrma(output, rig, times, locals_, source):
         rotations[1:] *= np.where(np.cumsum(flips) % 2, -1, 1)[:, None]
         channels.append(dict(sampler=len(samplers), target=dict(node=joint, path='rotation')))
         samplers.append(dict(input=clock, output=accessor(rotations, 'VEC4'), interpolation='LINEAR'))
+    if travel is not None and np.any(travel):
+        positions = (travel + rig['joint_rest'][0]) @ _BASIS
+        channels.append(dict(sampler=len(samplers), target=dict(node=0, path='translation')))
+        samplers.append(dict(input=clock, output=accessor(positions, 'VEC3'), interpolation='LINEAR'))
     if not channels:
         raise ValueError('Selected observations did not produce any movement')
 
@@ -152,11 +156,68 @@ def _write_vrma(output, rig, times, locals_, source):
             candidate.replace(output)
         finally:
             candidate.unlink(missing_ok=True)
-    return [names[row['target']['node']] for row in channels]
+    return list(dict.fromkeys(names[row['target']['node']] for row in channels))
+
+
+def _steady_directions(poses, timestamps, rig):
+    """Filter planar directions in world coordinates without changing beat times."""
+    from scipy.ndimage import median_filter
+    parents = rig['joint_parents']
+    world = np.arctan2(poses[:, :, 1, 0], poses[:, :, 0, 0])
+    for i, parent in enumerate(parents):
+        if parent >= 0:
+            world[:, i] += world[:, parent]
+    # Ignore isolated direction reversals at foreshortened elbows and wrists.
+    x = median_filter(np.cos(world), size=(3, 1), mode='nearest')
+    y = median_filter(np.sin(world), size=(3, 1), mode='nearest')
+    angles = np.unwrap(np.arctan2(y, x), axis=0)
+    # In a foreshortened arm the elbow can cross its shoulder in projection.
+    # An unwrap then follows an implausible full revolution through the camera.
+    # Resolve that ambiguity between nearby reliable endpoints on the original clock.
+    window = np.searchsorted(timestamps, timestamps+210, side='right')-1
+    for column, name in enumerate(rig['joint_names']):
+        if not name.endswith(('UpperArm', 'LowerArm')):
+            continue
+        track = angles[:, column]
+        for start, end in enumerate(window):
+            arc = track[end] - track[start]
+            if end <= start+1 or abs(arc) < 1.54*np.pi:
+                continue
+            track[end:] -= np.rint(arc/(2*np.pi)) * 2*np.pi
+            track[start+1:end] = np.interp(timestamps[start+1:end], timestamps[[start, end]],
+                                           track[[start, end]])
+    filtered = np.empty_like(angles)
+    for i, stamp in enumerate(timestamps):
+        lo, hi = np.searchsorted(timestamps, [stamp-125, stamp+125])
+        weights = np.exp(-.5*((timestamps[lo:hi]-stamp)/44.)**2)
+        filtered[i] = np.average(angles[lo:hi], axis=0, weights=weights)
+    children = parents >= 0
+    filtered[:, children] -= filtered[:, parents[children]]
+    return Rotation.from_euler('z', filtered.ravel()).as_matrix().reshape(poses.shape)
+
+
+def _orient_broad_feet(rotations, rig):
+    """Interpret a lateral toe signal as toe-out rather than balancing on one edge."""
+    names = rig['joint_names']
+    for side in ('left', 'right'):
+        foot = names.index(side+'Foot')
+        parent = rig['joint_parents'][foot]
+        basis = np.broadcast_to(np.eye(3), rotations[:, foot].shape)
+        while parent >= 0:
+            basis = rotations[:, parent] @ basis
+            parent = rig['joint_parents'][parent]
+        world = basis @ rotations[:, foot]
+        # From an upright, front-facing skeleton the source toe can swing
+        # through the image plane even when the sole is almost flat.
+        roll = np.arctan2(-world[:, 0, 1], world[:, 1, 1])
+        outward = np.tanh(roll)*.56
+        yaw = Rotation.from_euler('y', -outward).as_matrix()
+        level = Rotation.from_euler('z', .15*outward - roll).as_matrix()
+        rotations[:, foot] = basis.transpose(0, 2, 1) @ yaw @ level @ world
 
 
 def build_motion(observations, model, output, *, actor_track_id=None, selection=None,
-                 score_threshold=.45):
+                 score_threshold=.45, broad_feet=False, stabilize=False, weight_shift=False):
     """Retarget a numeric analyze-motion artifact; return source and coverage evidence.
 
     A review may specify {sourceFrameId: observationIndex}; null and absent
@@ -183,6 +244,7 @@ def build_motion(observations, model, output, *, actor_track_id=None, selection=
     fitted = Counter()
     tracks = Counter()
     solved = {}
+    stabilize = stabilize or weight_shift
     for _, group in groupby(frames, key=lambda frame: frame['shotId']):
         chosen = []
         for row in group:
@@ -214,10 +276,30 @@ def build_motion(observations, model, output, *, actor_track_id=None, selection=
         motion = compile_observed_motion(chosen, rig, joint_map, observation_indices=[0] * len(chosen),
                                          score_threshold=score_threshold, sample_mode='source-continuous',
                                          aim_children=aim_children)
-        for frame, evidence in zip(motion['frames'], motion['observationEvidence']):
+        count = len(chosen)
+        samples = motion['frames'][:count]
+        poses = np.array([frame['localRotations'] for frame in samples])
+        breaks = [bool(frame.get('interpolationBreakBefore')) for frame in samples]
+        displacements = np.zeros((count, 3))
+        if stabilize:
+            # A reviewed index sequence already resolves the subject on
+            # ambiguous frames. Never smooth across an edit or a missing pose.
+            stamps = np.array([row['ptsMs'] for row in chosen], float)
+            if selection is not None:
+                for i in range(1, count):
+                    breaks[i] = (chosen[i].get('interpolationBreakBefore', False) or
+                                 stamps[i]-stamps[i-1] > chosen[i-1]['durationMs'] + 1e-6)
+            starts = [0] + [i for i in range(1, count) if breaks[i]]
+            for lo, hi in zip(starts, starts[1:]+[count]):
+                if hi-lo >= 3:
+                    poses[lo:hi] = _steady_directions(poses[lo:hi], stamps[lo:hi], rig)
+                    if weight_shift:
+                        from .vrm_dance import articulate
+                        displacements[lo:hi] = articulate(chosen[lo:hi], poses[lo:hi], rig, score_threshold)
+        for frame, pose, cut, shift, evidence in zip(samples, poses, breaks, displacements,
+                                                     motion['observationEvidence'], strict=True):
             fitted.update(evidence['fittedParentRotations'])
-            solved[frame['sourceFrameId']] = (np.array(frame['localRotations']),
-                                               frame.get('interpolationBreakBefore', False))
+            solved[frame['sourceFrameId']] = pose, cut, shift
     if not solved:
         raise ValueError('No selected detected-person observations')
     start = float(frames[0]['ptsMs'])
@@ -226,7 +308,8 @@ def build_motion(observations, model, output, *, actor_track_id=None, selection=
     if not np.isfinite(source_times).all() or np.any(np.diff(source_times.astype(np.float32)) <= 0):
         raise ValueError('Source frame exposure times must strictly increase')
     previous = np.broadcast_to(np.eye(3), (len(rig['joint_names']), 3, 3))
-    times, locals_ = [], []
+    times, locals_, travel = [], [], []
+    shift = np.zeros(3)
     last_shot, last_observed = None, False
     for time, row in zip(source_times, frames):
         match = solved.get(row['sourceFrameId'])
@@ -234,17 +317,26 @@ def build_motion(observations, model, output, *, actor_track_id=None, selection=
             if times and (match[1] or last_shot != row['shotId'] or not last_observed):
                 times.append(time - min(.001, (time - times[-1]) * .5))
                 locals_.append(previous)
-            previous = match[0]
+                travel.append(shift)
+            previous, _, shift = match
         times.append(time)
         locals_.append(previous)
+        travel.append(shift)
         last_shot, last_observed = row['shotId'], match is not None
     times.append(source_times[-1])
     locals_.append(previous)
+    travel.append(shift)
     source = dict(sourceSha256=report.get('sourceSha256'), sourceFirstPtsMs=start, sourceEndPtsMs=terminal,
+                  stabilized=stabilize, broadFeet=broad_feet, scoreThreshold=score_threshold,
                   sourceFrames=len(frames), observedFrames=len(solved), heldFrames=len(frames) - len(solved),
                   selectedActorFrames=dict(tracks), fittedParentFrames=dict(fitted))
     output.parent.mkdir(parents=True, exist_ok=True)
-    animated = _write_vrma(output, rig, times, np.array(locals_), source)
+    samples = np.array(locals_)
+    if broad_feet:
+        _orient_broad_feet(samples, rig)
+    if weight_shift:
+        source['weightShift'] = True
+    animated = _write_vrma(output, rig, times, samples, source, np.array(travel) if weight_shift else None)
     return dict(output=str(output), sha256=sha256(output), modelSha256=sha256(model),
                 observationSha256=sha256(observations), durationSeconds=source_times[-1],
                 animationChannels=animated, **source)

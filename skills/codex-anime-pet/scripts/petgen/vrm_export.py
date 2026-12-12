@@ -38,7 +38,10 @@ window.addEventListener('load', async () => {
         await player.play(config.action);
         const duration = player.snapshot().duration;
         if (!Number.isFinite(duration) || duration <= 0) throw Error('Animation has no positive duration');
-        const frames = Math.max(2, Math.ceil(duration * config.fps));
+        // VRMA timestamps are float32. Preserve exact grid boundaries after decoding.
+        const nearest = Math.round(duration * config.fps);
+        const frames = Math.max(2, Math.fround(nearest / config.fps) === duration
+            ? nearest : Math.ceil(duration * config.fps));
         await send('plan', JSON.stringify({duration, frames}));
         for (let i = 0; i < frames; i++) {
             const previous = player.snapshot().time;
@@ -63,6 +66,12 @@ window.addEventListener('load', async () => {
 """
 
 _PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def frame_count(duration, fps):
+    nearest = math.floor(duration * fps + .5)
+    quantized = struct.unpack('<f', struct.pack('<f', nearest / fps))[0]
+    return max(2, nearest if quantized == duration else math.ceil(duration * fps))
 
 
 def export_video(library, revision, outfit, action, output, width=1920, height=1080, fps=60):
@@ -135,7 +144,7 @@ def export_video(library, revision, outfit, action, output, width=1920, height=1
                     duration, count = plan['duration'], plan['frames']
                     if (progress['expected'] is not None or not math.isfinite(duration)
                             or not 0 < duration * fps < 2**53
-                            or count != max(2, math.ceil(duration * fps))):
+                            or count != frame_count(duration, fps)):
                         raise ValueError('Invalid VRM animation frame plan')
                     progress['duration'] = duration
                     progress['expected'] = count
