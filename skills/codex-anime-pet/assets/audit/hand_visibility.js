@@ -7,27 +7,30 @@ async () => {
   player.resize()
   const sides = ['left', 'right']
   const hands = sides.map(side => rig.getRawBoneNode(side+'Hand'))
+  const forearms = sides.map(side => rig.getRawBoneNode(side+'LowerArm'))
   const isolated = {value: false}
+  const cuffs = {value: false}
   const patched = new Set()
   for (const {mesh, material} of reviewSlots) {
     if (patched.has(material)) continue
     patched.add(material)
-    const indices = hands.map(bone => mesh.skeleton?.bones.indexOf(bone) ?? -1)
+    const indices = hands.concat(forearms).map(bone => mesh.skeleton?.bones.indexOf(bone) ?? -1)
     const previous = material.onBeforeCompile.bind(material)
     material.customProgramCacheKey = () => 'palm-mask-' + material.uuid
     material.onBeforeCompile = (shader, renderer) => {
       previous(shader, renderer)
-      shader.uniforms.palmsOnly = isolated
+      shader.uniforms.isolateLimb = isolated
+      shader.uniforms.showCuffs = cuffs
       const weight = indices.map(i => i < 0 ? '0.0' :
         `dot(skinWeight, vec4(equal(skinIndex, vec4(${i}.0))))`)
       const vertex = shader.vertexShader
       const fragment = shader.fragmentShader
-      shader.vertexShader = 'varying vec2 palmWeight;\n' +
-        vertex.slice(0, vertex.lastIndexOf('}')) + `palmWeight = vec2(${weight.join(',')});\n}`
-      shader.fragmentShader = 'uniform bool palmsOnly; varying vec2 palmWeight;\n' +
+      shader.vertexShader = 'varying vec4 limbWeight;\n' +
+        vertex.slice(0, vertex.lastIndexOf('}')) + `limbWeight = vec4(${weight.join(',')});\n}`
+      shader.fragmentShader = 'uniform bool isolateLimb, showCuffs; varying vec4 limbWeight;\n' +
         fragment.slice(0, fragment.lastIndexOf('}')) + `
-          vec2 mask = step(vec2(.58), palmWeight);
-          if (palmsOnly && max(mask.x, mask.y) < .5) discard;
+          vec2 mask = step(vec2(.58), showCuffs ? limbWeight.zw : limbWeight.xy);
+          if (isolateLimb && max(mask.x, mask.y) < .5) discard;
           gl_FragColor = vec4(mask, 0., 1.);
         }`
     }
@@ -105,7 +108,19 @@ async () => {
       isolated.value = true
       player.renderer.render(player.scene, player.camera)
       const [leftMask, rightMask] = read()
-      return [left, right, leftMask, rightMask, edge, drift, footOverlap()]
+      let sleeves = null
+      if (!action) {
+        // An overlong outer layer can cover both sleeves while leaving palms visible.
+        cuffs.value = true
+        player.renderer.render(player.scene, player.camera)
+        const [fullL, fullR] = read()
+        isolated.value = false
+        player.renderer.render(player.scene, player.camera)
+        const [l, r] = read()
+        cuffs.value = false
+        sleeves = [l/Math.max(1, fullL), r/Math.max(1, fullR)]
+      }
+      return [left, right, leftMask, rightMask, edge, drift, footOverlap(), sleeves]
     })
   }
   return [width, gl.drawingBufferHeight]

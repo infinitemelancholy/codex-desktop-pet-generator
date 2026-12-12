@@ -1,4 +1,6 @@
 """Check the generated mesh in desktop-sized playback before offering installation."""
+from statistics import median
+
 from .project import SKILL_ROOT
 from .vrm_part_review import OPEN_PLAYER, _review_page
 
@@ -13,6 +15,7 @@ def inspect(base, video):
                                          ('dance', video['action'], video['frames'], video['fps'])]:
             missing = [0, 0]
             small = [0, 0]
+            forearms = []
             overlaps = 0
             peak = 0.
             clipped = 0
@@ -23,7 +26,10 @@ def inspect(base, video):
                 if action and start+len(times) == count:
                     times[-1] = video['terminalSampleSeconds']
                 rows = page.evaluate('q=>reviewHands(q)', dict(action=action, start=start, times=times))
-                for t, (left, right, mask_l, mask_r, edge, delta, overlap) in zip(times, rows, strict=True):
+                for t, sample in zip(times, rows, strict=True):
+                    left, right, mask_l, mask_r, edge, delta, overlap, sleeves = sample
+                    if sleeves is not None:
+                        forearms.append(sleeves)
                     for j, (visible, full) in enumerate(((left, mask_l), (right, mask_r))):
                         missing[j] += visible == 0
                         small[j] += visible < .2*full
@@ -36,5 +42,11 @@ def inspect(base, video):
             result[mode] = dict(samples=count, fps=fps, missingHands=missing, below20Percent=small,
                                 footOverlapFrames=overlaps, maxFootBoxOverlap=peak,
                                 edgeFrames=clipped, maxLimbLengthChange=drift, firstReviewSeconds=first)
+            if forearms:
+                fractions = [median(side) for side in zip(*forearms)]
+                result[mode]['medianForearmVisibility'] = fractions
+                if min(fractions) < .2 and first is None:
+                    first = next(i/fps for i, values in enumerate(forearms) if min(values) < .2)
+                    result[mode]['firstReviewSeconds'] = first
             result['needsReview'] |= first is not None
     return result

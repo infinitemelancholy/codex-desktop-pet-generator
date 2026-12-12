@@ -22,10 +22,33 @@ def _fabric_chart(image, pixels, unit, shape):
     return chart, (xy + .5 - [x, y]) / [end_x - x, end_y - y]
 
 
-def build_fabric(grid, normal_hint, outside, lining, support, *, fabric_pixels=None, lining_pixels=None):
+def build_fabric(grid, normal_hint, outside, lining, support, *, fabric_pixels=None, lining_pixels=None,
+                 cuff_reveal=None, joints=None):
     points = np.asarray(grid, dtype=float)
     if points.ndim != 3 or points.shape[2] != 3 or min(points.shape[:2]) < 2 or not np.isfinite(points).all():
         raise ValueError('A fabric pattern requires a rectangular grid of registered XYZ points')
+    if cuff_reveal is not None:
+        # Open the hem around each forearm in the registered image plane.
+        # Split panels share the same joint coordinates at their seam.
+        hem = points[-1, :, 1]
+        span = hem-points[0, :, 1]
+        if not 0 <= cuff_reveal <= 1 or np.any(span <= 0):
+            raise ValueError('cuffReveal needs a fraction from 0 to 1 and a top-to-bottom cloth grid')
+        rise = np.zeros_like(hem)
+        for side in ('left', 'right'):
+            wrist = joints[side+'Hand'][:2]
+            arm = joints[side+'LowerArm'][:2]-wrist
+            centre = wrist + cuff_reveal*arm
+            radius = .8*np.linalg.norm(arm)
+            if radius > 0:
+                distance = (points[-1, :, 0]-centre[0])/radius
+                arch = np.maximum(0., 1.-distance**2)**2
+                rise = np.maximum(rise, (hem-centre[1])*arch)
+        # Limit the slope so even a short pattern cannot fold back on itself.
+        v = np.clip((points[:, :, 1]-points[0, :, 1])/span, 0., 1.)
+        points = points.copy()
+        points[:, :, 1] -= np.minimum(rise, .45*span)*v**2
+
     rows, columns = points.shape[:2]
     vertices = points.reshape(-1, 3)
     index = np.arange(len(vertices)).reshape(rows, columns)

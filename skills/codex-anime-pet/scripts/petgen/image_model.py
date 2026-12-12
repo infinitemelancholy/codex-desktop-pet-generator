@@ -290,7 +290,8 @@ def build(parts_file, output, rig_file=None):
             with Image.open(root/part['fabricTexture']) as outside, Image.open(root/part['liningTexture']) as lining:
                 region = build_fabric(part['clothGrid'], part['normalHint'], np.array(outside.convert('RGBA')),
                                       np.array(lining.convert('RGBA')), rgba[:, :, 3] >= 96,
-                                      fabric_pixels=part.get('fabricPixels'), lining_pixels=part.get('liningPixels'))
+                                      fabric_pixels=part.get('fabricPixels'), lining_pixels=part.get('liningPixels'),
+                                      cuff_reveal=part.get('cuffReveal'), joints=rest)
             region['fit_to_front'] = False
             regions.append(region)
             observed.append(None)
