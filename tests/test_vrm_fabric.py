@@ -28,6 +28,21 @@ def test_front_panel_uses_each_sleeves_flare_and_excludes_the_hand():
     assert left[-1] == right[-1] == pytest.approx(.0075)
 
 
+def test_sheet_clearance_uses_chest_depth_and_ignores_tail_and_hem():
+    rest = {'chest': np.array([0., 0., 0.])}
+    parts = [{'surface': 'cutout', 'bones': ['chest'], 'sleeveClearance': True}]
+    regions = [{'positions': np.array([[0., 1., 4.], [11., 1., -2.], [0., 9., 8.]])}]
+    for side, x in [('left', 3.), ('right', -3.)]:
+        bones = [side+name for name in ('UpperArm', 'LowerArm', 'Hand')]
+        for name, y in zip(bones, [-1., 2., 5.]):
+            rest[name] = np.array([x, y, 0.])
+        parts.append({'surface': 'cutout', 'bones': bones})
+        regions.append({'positions': np.array([[x, 2., 1.], [x, 5., .6]])})
+    fit = sleeve_clearance(parts, regions, rest, .1)
+    assert fit['radius'] == pytest.approx(.4)
+    assert fit['arms'][0] == fit['arms'][1]
+
+
 def test_garment_and_lining_keep_independent_texels_after_packing():
     grid = [[[0, 0, 1], [1, 0, 0]], [[0, 1, 1], [1, 1, 0]]]
     atlas = np.arange(21 * 15 * 4, dtype=np.uint16).reshape(15, 21, 4)

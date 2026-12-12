@@ -29,14 +29,22 @@ def sleeve_clearance(parts, regions, rest, meters):
     if not panels:
         return None
     torso = np.concatenate(panels) - rest['chest']
-    radius = np.linalg.norm(torso[:, [0, 2]], axis=1).max()
+    if any(p.get('sleeveClearance') and p.get('surface') == 'cutout' for p in parts):
+        # A sheet carries the chest, flared hem and side attachments together.
+        # Limit its envelope to the depth in reach and the shoulder sockets.
+        shoulders = [rest[side+'UpperArm']-rest['chest'] for side in ('left','right')]
+        wrists = [rest[side+'Hand']-rest['chest'] for side in ('left','right')]
+        band = (torso[:,1]>=min(s[1] for s in shoulders)) & (torso[:,1]<=max(w[1] for w in wrists))
+        radius = max(torso[band,2].max(initial=0.), *(abs(s[0]) for s in shoulders))
+    else:
+        radius = np.linalg.norm(torso[:, [0, 2]], axis=1).max()
     if radius <= 0:
         raise ValueError('sleeveClearance needs a front panel with measurable width or depth')
     arms = []
     for side in ('left', 'right'):
         lower = side+'LowerArm'
         sleeves = [region['positions'] for part, region in pairs
-                   if lower in part['bones'] and side+'Hand' not in part['bones']]
+                   if lower in part['bones'] and (side+'UpperArm' in part['bones'] or side+'Hand' not in part['bones'])]
         if not sleeves:
             raise ValueError(f'sleeveClearance needs a sleeve bound to {lower}')
         points = np.concatenate(sleeves)-rest[lower]

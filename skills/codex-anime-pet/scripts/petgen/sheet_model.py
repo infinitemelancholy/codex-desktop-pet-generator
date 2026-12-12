@@ -69,17 +69,21 @@ def register(sheet, output, *, chin=.34, hem=.76, hair=.64):
     half = np.clip((hem*1000-top)*bust/span(front)/2, 74., face*.34)
     reach = min(270., (hip-shoulder)*1.16)
     foot_x = max(34., half*.43)
+    # Move the sleeve forward by a fraction of shoulder width. Use the
+    # same translation along the full chain, including its painted layer.
+    socket_depth = min(.08*reach, .3*half)
     joints = dict(hips=[center, hip], chest=[center, shoulder+55], neck=[center, top+12],
                   upperChest=[center, shoulder+10], head=[center, top-28])
     parts = []
 
-    def solid(name, box, bones, x, y, w, h, depth, thickness, *, back=None, profile=None):
+    def solid(name, box, bones, x, y, w, h, depth, thickness, *, back=None, profile=None, **extra):
         part = dict(id=name, bones=bones, surface='cutout', png=str(sheet), crop=box,
                     placement=[x,y,w,h], centerDepth=depth/1000, thickness=thickness/1000)
         if back:
             part['rearCrop'] = back
         if profile:
             part['depthProfile'] = profile
+        part.update(extra)
         parts.append(part)
 
     for i, (side, sign) in enumerate((('right', -1), ('left', 1))):
@@ -98,15 +102,15 @@ def register(sheet, output, *, chin=.34, hem=.76, hair=.64):
         arm_w = sx*(box[2]-box[0])
         x = center + sign*(half-8)
         wrist = x + (end-start)*sx
-        joints.update(zip(arm, ([x,shoulder,3.], [(x+wrist)/2,shoulder+reach*.49,3.],
-                                [wrist,shoulder+reach,3.])))
-        solid(side+'Arm', box, arm, x-start*sx, shoulder-17, arm_w, arm_h, 3., half*.72,
+        joints.update(zip(arm, ([x,shoulder,socket_depth], [(x+wrist)/2,shoulder+reach*.49,socket_depth],
+                                [wrist,shoulder+reach,socket_depth])))
+        solid(side+'Arm', box, arm, x-start*sx, shoulder-17, arm_w, arm_h, socket_depth, half*.72,
               profile=[[0,0,1],[.70,0,.86],[.82,.003,.55],[1,.004,.4]])
 
     sx = 2*half/bust
     solid('outfit', front, ['hips','spine','chest','upperChest'], center-bust_x*sx, top,
           sx*(front[2]-front[0]), hem*1000-top, 0., half*2.08, back=rear,
-          profile=[[0,0,.91],[.27,0,.83],[.65,0,1.02],[1,0,1.42]])
+          profile=[[0,0,.91],[.27,0,.83],[.65,0,1.02],[1,0,1.42]], sleeveClearance=True)
     # A cropped haircut has a single skull. Its rear view belongs on the
     # other side of that solid, or the ears and nape appear twice in profile.
     # For longer hair, align the two crowns before mapping the head's back.
@@ -163,7 +167,7 @@ def register_compact(sheet, output, shoulder=.36, base=.82, reach=.28):
     # Carry the complete face on the upper chest. Reusing a human neck for
     # this shape would stretch or fold the eyes during a head turn.
     place('body', front, ['hips', 'spine', 'chest', 'upperChest'], center-width/2, 0.,
-          width, base, 0., width*.94, rearCrop=rear)
+          width, base, 0., width*.94, rearCrop=rear, sleeveClearance=True)
     scan = mask[front[1]+round(shoulder/base*(front[3]-front[1])), front[0]:front[2]]
     radius = width * scan.sum() / (2*len(scan))
     for i, (side, sign) in enumerate((('right', -1), ('left', 1))):
