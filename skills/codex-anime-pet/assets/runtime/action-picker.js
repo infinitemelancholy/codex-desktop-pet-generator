@@ -23,7 +23,7 @@
       #panel{position:fixed;width:min(208px,calc(100vw - 8px));z-index:2147483001;border:1px solid #0002;
         border-radius:13px;background:#fff;padding:9px;box-shadow:0 6px 22px #0002;color:#141414}
       input{width:100%;border:1px solid #ddd;color:inherit;background:#f7f7f7;border-radius:7px;padding:6px 8px}
-      #items{max-height:194px;overflow:auto;margin-top:4px}#items button{display:flex;gap:8px;align-items:center;width:100%;
+      #items{max-height:min(194px,var(--item-space,194px));overflow:auto;margin-top:4px}#items button{display:flex;gap:8px;align-items:center;width:100%;
         text-align:left;background:transparent;padding:6px 7px;border-radius:6px}#items button:hover{background:#f0f0f0}
       small{margin-left:auto;color:#575757}#feedback{font-size:11px;color:#555;margin:3px 5px 0}
       [hidden]{display:none!important}
@@ -60,10 +60,45 @@
         host.style.top = clamp(bound.top+(bound.height-36)/2,36,win.innerHeight)+'px';
       }
       if (!panel.hidden) {
-        const point=trigger.getBoundingClientRect(), height=panel.offsetHeight;
-        popup.style.left=clamp(point.right-panel.offsetWidth,panel.offsetWidth,win.innerWidth)+'px';
-        const below=point.bottom+4;
-        popup.style.top=clamp(below+height<=win.innerHeight ? below : point.top-height-4,height,win.innerHeight)+'px';
+        const point=trigger.getBoundingClientRect(), width=panel.offsetWidth;
+        let height=Math.ceil(panel.getBoundingClientRect().height);
+        let x=clamp(point.right-width,width,win.innerWidth);
+        let y;
+        if (overlay) {
+          const tray=doc.querySelector('[data-avatar-overlay-size="notification-tray"]');
+          const avoid=[anchor.getBoundingClientRect(),bound,point];
+          if (tray?.offsetHeight) avoid.push(tray.getBoundingClientRect());
+          const leftEdge=Math.min(...avoid.map(r=>r.left)), rightEdge=Math.max(...avoid.map(r=>r.right));
+          const topEdge=Math.min(...avoid.map(r=>r.top)), bottomEdge=Math.max(...avoid.map(r=>r.bottom));
+          // In a narrow window keep search and feedback visible and scroll the actions.
+          const narrow=Math.max(leftEdge,win.innerWidth-rightEdge)<width+10;
+          const room=Math.max(topEdge,win.innerHeight-bottomEdge)-10;
+          const fixed=height-list.getBoundingClientRect().height;
+          const limit=narrow && room>=fixed+24 ? Math.floor(room-fixed)+'px' : '';
+          if (list.style.getPropertyValue('--item-space')!==limit) {
+            list.style.setProperty('--item-space',limit);
+            height=Math.ceil(panel.getBoundingClientRect().height);
+          }
+          // Prefer a free side, then minimize overlap with the pet and native controls.
+          const options=[
+            [rightEdge+6,point.bottom-height], [leftEdge-width-6,point.bottom-height],
+            [x,bottomEdge+6], [x,topEdge-height-6],
+          ];
+          let best=Infinity;
+          for (const [left,top] of options) {
+            const a=clamp(left,width,win.innerWidth), b=clamp(top,height,win.innerHeight);
+            const overlap=avoid.reduce((sum,r)=>sum+
+              Math.max(0,Math.min(a+width,r.right)-Math.max(a,r.left))*
+              Math.max(0,Math.min(b+height,r.bottom)-Math.max(b,r.top)),0);
+            if (overlap<best) { x=a; y=b; best=overlap; }
+            if (!best) break;
+          }
+        } else {
+          const below=point.bottom+4;
+          y=clamp(below+height<=win.innerHeight ? below : point.top-height-4,height,win.innerHeight);
+        }
+        popup.style.left=x+'px';
+        popup.style.top=y+'px';
       }
     }
     function scheduleAlign() {

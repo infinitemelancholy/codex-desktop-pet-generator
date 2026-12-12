@@ -90,6 +90,16 @@ def check_mini(base):
         assert after[0][2:] == [192, 208] and after[0][1] >= 0
         assert after[1][1] == after[0][1]+208 and after[2][2:] == [36,36]
         assert page.evaluate("""() => {
+          const toggle = document.querySelector('[data-petgen-action-picker]').shadowRoot.querySelector('#open')
+          toggle.click()
+          const panel = document.querySelector('[data-petgen-action-popup]').getBoundingClientRect()
+          const clear = read().every(([x,y,w,h]) => panel.right <= x || panel.left >= x+w ||
+            panel.bottom <= y || panel.top >= y+h)
+          toggle.click()
+          return clear && panel.width > 0 && panel.height > 0 && panel.left >= 0 &&
+            panel.top >= 0 && panel.right <= innerWidth && panel.bottom <= innerHeight
+        }""")
+        assert page.evaluate("""() => {
           const previous = tray
           tray = previous.cloneNode()
           tray.style.translate = ''
