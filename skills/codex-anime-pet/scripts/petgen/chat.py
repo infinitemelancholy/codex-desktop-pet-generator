@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from . import project, vrm_library
 from .project_lock import project_write_lock
+from .windows_paths import native, plain
 
 
 def _foreground_track(frames):
@@ -192,8 +193,8 @@ def render(root, observations, context, proportions, actor, mapping):
     from .vrm_export import export_video
 
     library = root/'library'
-    with TemporaryDirectory(dir=root) as tmp:
-        work = Path(tmp)
+    with TemporaryDirectory(dir=native(root, force=True)) as tmp:
+        work = Path(plain(tmp))
         recipe, model = work/'parts.json', work/'outfit.vrm'
         raw, fitted = work/'dance.vrma', work/'fitted.vrma'
         if context['body'] == 'compact':

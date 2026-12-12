@@ -11,12 +11,14 @@ from uuid import uuid4
 from .project import SKILL_ROOT, sha256
 from .project_lock import project_write_lock
 from .local_preview import _watch_status_io
+from .windows_paths import copyfile, native, read_text, rename, resolve
 
 ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}')
 REVISION = re.compile(r'vrm-[0-9a-f]{24}')
 
 
 def parse_glb(path, extension):
+    path = Path(native(path))
     with path.open('rb') as handle:
         header = handle.read(20)
         if len(header) != 20:
@@ -47,7 +49,7 @@ def release(library, revision):
     if not isinstance(revision, str) or not REVISION.fullmatch(revision):
         raise ValueError('Invalid VRM revision')
     base = library / 'releases' / revision
-    manifest = json.loads((base / 'manifest.json').read_bytes())
+    manifest = json.loads(read_text(base / 'manifest.json'))
     if manifest.get('revision') != revision or revision_for(manifest) != revision:
         raise ValueError('The VRM manifest does not match its revision')
     return base, manifest
@@ -67,9 +69,10 @@ def verify(library, revision):
     base, manifest = release(library, revision)
     listed = {a['url']: a['sha256'] for a in referenced_assets(manifest)}
     listed.update(manifest['player'])
+    root = resolve(base)
     for relative, expected in listed.items():
-        path = (base / relative).resolve()
-        if not path.is_relative_to(base.resolve()) or sha256(path) != expected:
+        path = resolve(base / relative)
+        if not path.is_relative_to(root) or sha256(path) != expected:
             raise ValueError(f'VRM package resource changed: {relative}')
     return base, manifest
 
@@ -81,7 +84,7 @@ def motion_for(action, outfit):
 def freeze_asset(stage, path, suffix, extension):
     # The validation and digest refer to the same immutable input snapshot.
     frozen = stage / 'assets-input' / 'incoming'
-    shutil.copyfile(path, frozen)
+    copyfile(path, frozen)
     document = parse_glb(frozen, extension)
     digest = sha256(frozen)
     relative = 'assets-input/' + digest + suffix
@@ -93,10 +96,12 @@ def build(library, models, actions, dist=None, fits=(), faces=None, expressions=
     dist = Path(dist or SKILL_ROOT / 'assets/vrm-player/dist')
     if not (dist / 'index.html').is_file() or not (dist / 'host.js').is_file():
         raise ValueError('Build the VRM player with npm ci and npm run build in assets/vrm-player')
-    library = Path(library).resolve()
+    library = resolve(library)
     parent = library / 'releases'
-    parent.mkdir(parents=True, exist_ok=True)
-    with project_write_lock(library), TemporaryDirectory(dir=library) as temp:
+    Path(native(parent)).mkdir(parents=True, exist_ok=True)
+    # Digest filenames can cross MAX_PATH even when their staging directory is short.
+    # Keep filesystem operations (including temporary cleanup) in the native namespace.
+    with project_write_lock(library), TemporaryDirectory(dir=native(library, force=True)) as temp:
         stage = Path(temp) / 'release'
         shutil.copytree(dist, stage)
         player = {p.relative_to(stage).as_posix(): sha256(p) for p in stage.rglob('*') if p.is_file()}
@@ -124,7 +129,7 @@ def build(library, models, actions, dist=None, fits=(), faces=None, expressions=
             if outfit not in (faces or {}):
                 raise ValueError('An expression sheet needs the matching face landmarks')
             frozen = stage/'assets-input'/'incoming'
-            shutil.copyfile(sheet, frozen)
+            copyfile(sheet, frozen)
             with Image.open(frozen) as image:
                 if image.format != 'PNG' or image.width*2 != image.height*3:
                     raise ValueError('Expected three by two square expression tiles in a PNG')
@@ -149,8 +154,8 @@ def build(library, models, actions, dist=None, fits=(), faces=None, expressions=
         revision = revision_for(manifest)
         manifest['revision'] = revision
         (stage / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf8')
-        if not (parent / revision).exists():
-            stage.rename(parent / revision)
+        if not Path(native(parent / revision)).exists():
+            rename(stage, parent / revision)
         base, _ = verify(library, revision)
     return dict(revision=revision, path=str(base))
 

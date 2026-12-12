@@ -5,13 +5,14 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
-from shutil import copyfile, copytree
+from shutil import copytree
 import struct
 from tempfile import TemporaryDirectory
 
 from .project import SKILL_ROOT, sha256
 from .vrm_library import build, parse_glb, verify
 from .vrm_part_review import OPEN_PLAYER, _review_page
+from .windows_paths import copyfile, native
 
 
 RATE = 60
@@ -844,7 +845,7 @@ def _append_accessor(doc, binary, values, shape, bounds=None):
 
 
 def _write_motion(source, doc, output, times, values, bindings, stats, model_sha, source_sha):
-    payload = source.read_bytes()
+    payload = Path(native(source)).read_bytes()
     json_size, = struct.unpack_from('<I', payload, 12)
     bin_start = 28 + json_size
     length, tag = struct.unpack_from('<I4s', payload, bin_start-8)

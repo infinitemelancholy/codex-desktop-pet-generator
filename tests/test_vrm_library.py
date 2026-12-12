@@ -9,6 +9,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen import vrm_library
+from petgen.windows_paths import native, plain
 
 
 def glb(extension, extras):
@@ -19,6 +20,25 @@ def glb(extension, extras):
 
 
 class VrmActivationTests(unittest.TestCase):
+    def test_long_chat_folder_keeps_digest_paths_loadable_on_rebuild(self):
+        with tempfile.TemporaryDirectory(dir=native(tempfile.gettempdir(), force=True)) as folder:
+            root = Path(plain(folder)).resolve()
+            dist = root/'dist'
+            dist.mkdir()
+            for name in ('index.html', 'host.js'):
+                (dist/name).write_text('viewer')
+            model = root/'actor.vrm'
+            model.write_bytes(glb('VRMC_vrm', {}))
+            library = root/('p' * (180 - len(str(root))))/'library'
+            args = (library, [('look', model)], [], dist)
+            release = vrm_library.build(*args)
+            self.assertEqual(vrm_library.build(*args), release)
+            base, manifest = vrm_library.verify(library, release['revision'])
+            asset = base/manifest['outfits']['look']['model']['url']
+            self.assertGreater(len(str(asset)), 260)
+            self.assertEqual(release['path'], plain(base))
+            self.assertEqual(vrm_library.parse_glb(asset, 'VRMC_vrm')['asset']['version'], '2.0')
+
     def test_outfit_fit_rejects_stale_source_and_preserves_shared_action(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
