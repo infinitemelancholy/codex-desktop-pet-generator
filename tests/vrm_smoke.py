@@ -58,6 +58,13 @@ def run(root):
     assert fit['observedFrames'] == 5 and 'leftLowerArm' in fit['animationChannels'], fit
     library = root/'library'
     release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip)
+    fitted = root/'wave-fit.vrma'
+    contact = pet('vrm-fit-motion', '--library', library, '--revision', release['revision'],
+                  '--outfit', 'test', '--action', 'wave', '--front-contact', '--output', fitted)
+    assert contact['clock']['lastCompletedTime'] == 1. and contact['sourceSha256'] == fit['sha256']
+    assert not any(name.startswith('right') for name in contact['bonesChanged']), contact
+    release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip,
+                  '--fit', 'test', 'wave', fitted)
     output = root/'wave.webm'
     video = pet('vrm-export', '--library', library, '--revision', release['revision'], '--outfit', 'test',
                 '--action', 'wave', '--output', output, '--size', '256', '256', '--fps', '12')

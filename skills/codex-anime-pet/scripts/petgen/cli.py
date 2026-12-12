@@ -21,6 +21,7 @@ def parser():
     init.add_argument('--style', default='chibi25d', choices=project.STYLES)
     init.add_argument('--name', default='Anime pet')
     commands.add_parser('inspect-host', help='Read the selected Codex pet host ID and Windows bounds')
+    commands.add_parser('vrm-setup', help='Build the player and offline fitter in the installed skill')
     image = commands.add_parser('image-model', help='Build a VRM humanoid from a registered set of image layers')
     image.add_argument('--parts', type=Path, required=True, help='Image parts, landmarks and depth settings JSON')
     image.add_argument('--rig', type=Path, help='Use one registered skeleton for several outfits')
@@ -53,6 +54,15 @@ def parser():
     actor = reference.add_mutually_exclusive_group()
     actor.add_argument('--actor-track-id', help='Track ID of the selected dancer')
     actor.add_argument('--selection', type=Path, help='JSON object mapping source frame IDs to detection indices or null')
+    fit_motion = commands.add_parser('vrm-fit-motion', help='Bake a standard VRMA candidate for one model offline')
+    fit_motion.add_argument('--library', type=Path, required=True)
+    fit_motion.add_argument('--revision', required=True)
+    fit_motion.add_argument('--outfit', required=True)
+    fit_motion.add_argument('--action', required=True)
+    fit_motion.add_argument('--output', type=Path, required=True)
+    fitting = fit_motion.add_mutually_exclusive_group()
+    fitting.add_argument('--front-contact', action='store_true', help='Fit hands against the chest-facing body surface')
+    fitting.add_argument('--first-pass', type=Path, help='Reuse an existing contact fit for this exact model and source motion')
     for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
@@ -203,6 +213,9 @@ def parser():
 
 
 def dispatch(args):
+    if args.command == 'vrm-setup':
+        from .vrm_setup import setup
+        return setup()
     if args.command == 'image-model':
         from .image_model import build
         return build(args.parts, args.output, args.rig)
@@ -218,6 +231,10 @@ def dispatch(args):
             from .vrm_solid_review import review
             return review(args.library, args.revision, args.outfit, args.action, args.times,
                           args.solid_slots, args.probe_slots, args.output)
+        if args.command == 'vrm-fit-motion':
+            from .vrm_fit_motion import fit_motion
+            return fit_motion(args.library, args.revision, args.outfit, args.action, args.output,
+                              first_pass=args.first_pass, front_contact=args.front_contact)
         if args.command == 'vrm-review-parts':
             from .vrm_part_review import review
             return review(args.library, args.revision, args.outfit, args.output, args.action, args.time)

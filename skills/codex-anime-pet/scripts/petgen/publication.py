@@ -35,7 +35,7 @@ def selected(relative: str) -> bool:
     path = Path(relative)
     if any(part in {".git", "__pycache__", "node_modules", ".venv"} for part in path.parts):
         return False
-    if relative.startswith("skills/codex-anime-pet/assets/vrm-player/"):
+    if relative.startswith(("skills/codex-anime-pet/assets/vrm-player/", "skills/codex-anime-pet/assets/vrm-fit/")):
         return 'dist' not in path.parts and (path.suffix in {'.ts', '.json', '.md', '.html', '.css'} or path.name == '.gitignore')
     if relative.startswith("skills/codex-anime-pet/assets/webview2-host/"):
         return path.suffix.lower() in {'.cs', '.ps1', '.md'}

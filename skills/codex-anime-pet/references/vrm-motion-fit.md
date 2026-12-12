@@ -1,0 +1,26 @@
+# Fitting an action to one outfit
+
+One action ID and source VRMA can drive every outfit. A short arm or a bulky sleeve may need a different reach near the face. The experimental fitting command writes arm corrections into an ordinary VRMA during authoring. The preview, native host, standalone window and frame exporter play that file with the shared player.
+
+The shared player calls upstream `createVRMAnimationClip` to map humanoid rotation tracks and scale hip translation. The fitting worker uses that same mapping when measuring the pose. [three-vrm motion retargeting](https://github.com/pixiv/three-vrm/blob/dev/packages/three-vrm-animation/src/createVRMAnimationClip.ts)
+
+From the installed skill, run `python scripts/pet.py vrm-setup` with Node.js 22.12 or later available. It builds the player and offline fitter using their bundled npm lockfiles. Start with a frozen revision containing the raw action and the exact model to fit.
+
+```sh
+python scripts/pet.py vrm-fit-motion --library pets --revision vrm-REVISION --outfit winter --action dance --output winter-dance.vrma
+python scripts/pet.py vrm-build --library pets --model winter winter.vrm --action dance Dance dance.vrma --fit winter dance winter-dance.vrma
+```
+
+The normal command fits contact and selects a continuous arm trajectory. To reuse a previously computed contact pass for the same inputs, supply `--first-pass previous.vrma`. The authoring report records source and model SHA-256, duration, sample counts and adjusted arm channels. The original hips, head and other motion curves remain in the file. Preview the exported motion closely at hand-to-face and hand-to-body contacts and through the surrounding frames. Review the hand shape and the original action's intended contact before activating the revision.
+
+Each `--fit` accepts one outfit, action and candidate file. The build checks both input hashes in the candidate against the current model and source clip. Other outfits use the shared source clip unless they have their own fit. The live player snapshot exposes `sourceMotionSha256` for that source and `motionSha256` for the file it actually loaded. Use the version from `vrm-build` with the normal activation and rollback commands.
+
+## When hands sink into the chest or sleeves
+
+Use `--front-contact` for an action with hands intended to pass in front of a clothed torso. This option uses the player stored in the selected revision and the original action, including when the revision already contains a fitted clip. It samples the skin along the chest's forward direction, eases toward the measured clearance, solves shoulder and elbow reach at fixed arm lengths and limits folded wrists. The solver works in the avatar's coordinate system through turns. It does not force one hand through the other during a crossing. It requires a skinned torso and two modeled hands.
+
+```sh
+python scripts/pet.py vrm-fit-motion --library pets --revision vrm-REVISION --outfit winter --action dance --front-contact --output winter-front.vrma
+```
+
+The report gives the number of sampled contact poses and the requested clearance on each side. Reach limits may leave some intersections. Check the exported frames and the live player for actual visibility, arm continuity and preservation of intended gestures. A raised hand beyond a head or a deliberately folded wrist can need a different pose. Use the volume method for contact from multiple directions.

@@ -83,10 +83,7 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 ```powershell
 $skill = Resolve-Path 'skills/codex-anime-pet'
 $cli = Join-Path $skill 'scripts/pet.py'
-Push-Location (Join-Path $skill "assets/vrm-player")
-npm ci
-npm run build
-Pop-Location
+python $cli vrm-setup
 $library = "$env:LOCALAPPDATA/CodexPetGenerator/my-vrm-pet"
 $build = python $cli vrm-build --library $library --model default '<角色.vrm>' --action dance '舞蹈' '<动作.vrma>' | ConvertFrom-Json
 python $cli vrm-preview --library $library --revision $build.revision
