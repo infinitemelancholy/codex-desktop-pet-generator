@@ -19,7 +19,11 @@ async function mountVrmPet(bindingConfig, options, size) {
     ...Object.entries(options.manifest.outfits).map(([id, outfit]) => ({id:'outfit/'+id, label:'换装 · '+(bindingConfig.labels?.[id] || outfit.label || id)})),
     {id:'stop',label:'停止动作'}
   ];
+  function greet(event) {
+    if (event.isPrimary && event.button === 0) player.react?.();
+  }
   function dispose() {
+    binding.button.removeEventListener('pointerdown', greet);
     clearInterval(watchdog);
     picker?.destroy();
     player?.dispose();
@@ -31,6 +35,7 @@ async function mountVrmPet(bindingConfig, options, size) {
     player = await PetVrmPlayer.mount(stage, options);
     binding.assertCurrent();
     binding.hideHost?.();
+    binding.button.addEventListener('pointerdown', greet);
     picker = PetgenActionPicker.mount({
       anchor:binding.button, scope:binding.button, position:'overlay', actions:()=>choices,
       play: item => item==='stop' ? player.stop() : item.startsWith('outfit/') ? player.setOutfit(item.slice(7)) : player.play(item.slice(7))

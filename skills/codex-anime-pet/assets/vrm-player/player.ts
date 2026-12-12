@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { type VRM, type VRMHumanBoneName, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm'
 import { createVRMAnimationClip, VRMAnimationLoaderPlugin, VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation'
 import type { AnimationAction } from 'three'
+import { bindFace, blinkAt } from './face'
 import { type FetchResource, type PetManifest, loadAsset } from './manifest'
 
 type PlayerStatus = 'loading' | 'idle' | 'playing' | 'error'
@@ -30,12 +31,12 @@ interface ActiveModel {
   mixer: AnimationMixer
   bounds: Box3
   upperArmAngles: [number, number]
+  expression?: Awaited<ReturnType<typeof bindFace>>
 }
 
 const FRAME_MARGIN = 1.25
 const T_POSE_TILT = Math.sin(MathUtils.degToRad(15))
 const UP = new Vector3(0, 1, 0)
-const FORWARD = new Vector3(0, 0, 1)
 const ARMS = [
   ['leftUpperArm', 'leftLowerArm'],
   ['rightUpperArm', 'rightLowerArm'],
@@ -56,14 +57,28 @@ function idleArmAngle(vrm: VRM, arm: typeof ARMS[number]): number {
 
 function applyIdle(model: ActiveModel, time: number): void {
   const { vrm, upperArmAngles } = model
-  const setPose = (bone: VRMHumanBoneName, axis: Vector3, radians: number) => {
-    vrm.humanoid.getNormalizedBoneNode(bone)?.quaternion.setFromAxisAngle(axis, radians)
+  // Absolute local angles give the same pose at a given preview/export time.
+  // Leave the pelvis and legs at rest so both soles stay planted.
+  const pose = (bone: VRMHumanBoneName, x: number, y: number, z: number) => {
+    vrm.humanoid.getNormalizedBoneNode(bone)?.rotation.set(x, y, z, 'XYZ')
   }
-  setPose(ARMS[0][0], FORWARD, upperArmAngles[0])
-  setPose(ARMS[1][0], FORWARD, upperArmAngles[1])
-  setPose('spine', new Vector3(1, 0, 0), Math.sin(time * 2) * 0.012)
-  const blink = Math.max(0, 1 - Math.abs(time % 4.8 - 4.5) / 0.10)
-  vrm.expressionManager?.setValue('blink', blink)
+  const breath = Math.sin(1.72 * time + .13 * Math.sin(.68 * time))
+  const sway = .72 * Math.sin(1.07 * time) + .28 * Math.sin(1.89 * time)
+  const glance = Math.sin(.74 * time) * (.6 + .4 * Math.cos(.47 * time))
+  const lag = Math.sin(1.07 * time - .38) * Math.min(time, 1)
+  pose('spine', .022 * breath, .018 * glance, .032 * sway)
+  pose('chest', -.012 * breath, .017 * sway, -.008 * lag)
+  pose('neck', .024 * breath, .062 * glance, .043 * lag)
+  pose('head', -.026 * Math.sin(1.59 * time), .028 * glance, -.012 * sway)
+  for (const [i, side] of (['left', 'right'] as const).entries()) {
+    const direction = i === 0 ? 1 : -1
+    const drift = Math.sin(1.43 * time + direction * .37) * Math.min(time, 1)
+    pose(ARMS[i][0], -.04 * lag * direction, 0,
+      upperArmAngles[i] + direction * (.041 * breath + .022 * drift) - .029 * sway)
+    pose(ARMS[i][1], 0, -.035 * direction * breath, .037 * lag)
+    pose(side === 'left' ? 'leftHand' : 'rightHand', .048 * drift, .035 * sway, .069 * drift)
+  }
+  if (!model.expression) vrm.expressionManager?.setValue('blink', blinkAt(time))
 }
 
 export class PetPlayer {
@@ -81,6 +96,7 @@ export class PetPlayer {
   private queue: Promise<void> = Promise.resolve()
   private previousTime: number | null = null
   private idleTime = 0
+  private touchTime = Infinity
   private yaw = 0
   private disposed = false
 
@@ -154,7 +170,9 @@ export class PetPlayer {
       }
       const bounds = new Box3()
       const upperArmAngles: [number, number] = [idleArmAngle(vrm, ARMS[0]), idleArmAngle(vrm, ARMS[1])]
-      const model = { vrm, mixer: new AnimationMixer(vrm.scene), bounds, upperArmAngles }
+      const paint = outfit.expressions && await loadAsset(outfit.expressions, this.fetchResource)
+      const expression = outfit.face ? await bindFace(vrm, outfit.face, paint?.bytes) : undefined
+      const model = { vrm, mixer: new AnimationMixer(vrm.scene), bounds, upperArmAngles, expression }
       applyIdle(model, 0)
       vrm.update(0)
       bounds.setFromObject(vrm.scene, true)
@@ -202,6 +220,10 @@ export class PetPlayer {
     })
   }
 
+  react(): void {
+    this.touchTime = 0
+  }
+
   stop(): Promise<void> {
     return this.enqueue(() => this.enterIdle())
   }
@@ -240,6 +262,7 @@ export class PetPlayer {
     const model = this.active
     if (!model) return
     this.releaseAction()
+    model.expression?.dispose()
     this.scene.remove(model.vrm.scene)
     VRMUtils.deepDispose(model.vrm.scene)
     this.active = null
@@ -305,6 +328,8 @@ export class PetPlayer {
       this.idleTime += delta
       applyIdle(model, this.idleTime)
     }
+    this.touchTime += delta
+    model.expression?.update(this.action ? this.state.time : this.idleTime, this.action !== null, this.touchTime)
     model.vrm.update(Math.min(delta, 1 / 30))
     this.renderer.render(this.scene, this.camera)
     if (this.action && this.state.time >= this.state.duration) {

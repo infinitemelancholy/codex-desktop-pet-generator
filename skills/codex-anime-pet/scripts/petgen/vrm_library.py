@@ -56,6 +56,8 @@ def release(library, revision):
 def referenced_assets(manifest):
     for outfit in manifest['outfits'].values():
         yield outfit['model']
+        if 'expressions' in outfit:
+            yield outfit['expressions']
     for action in manifest['actions'].values():
         yield action['motion']
         yield from action.get('fits', {}).values()
@@ -87,7 +89,7 @@ def freeze_asset(stage, path, suffix, extension):
     return dict(url=relative, sha256=digest), document
 
 
-def build(library, models, actions, dist=None, fits=()):
+def build(library, models, actions, dist=None, fits=(), faces=None, expressions=None):
     dist = Path(dist or SKILL_ROOT / 'assets/vrm-player/dist')
     if not (dist / 'index.html').is_file() or not (dist / 'host.js').is_file():
         raise ValueError('Build the VRM player with npm ci and npm run build in assets/vrm-player')
@@ -113,6 +115,24 @@ def build(library, models, actions, dist=None, fits=()):
                 if group == 'actions':
                     entry['label'] = row[1]
                 manifest[group][name] = entry
+        for outfit, landmarks in (faces or {}).items():
+            if outfit not in manifest['outfits']:
+                raise ValueError(f'Unknown face outfit: {outfit}')
+            manifest['outfits'][outfit]['face'] = landmarks
+        for outfit, sheet in (expressions or {}).items():
+            from PIL import Image
+            if outfit not in (faces or {}):
+                raise ValueError('An expression sheet needs the matching face landmarks')
+            frozen = stage/'assets-input'/'incoming'
+            shutil.copyfile(sheet, frozen)
+            with Image.open(frozen) as image:
+                if image.format != 'PNG' or image.width*2 != image.height*3:
+                    raise ValueError('Expected three by two square expression tiles in a PNG')
+                image.verify()
+            digest = sha256(frozen)
+            relative = 'assets-input/' + digest + '.png'
+            frozen.replace(stage/relative)
+            manifest['outfits'][outfit]['expressions'] = dict(url=relative, sha256=digest)
         for outfit, action_id, path in fits:
             if outfit not in manifest['outfits'] or action_id not in manifest['actions']:
                 raise ValueError(f'Unknown fitted outfit or action: {outfit}/{action_id}')

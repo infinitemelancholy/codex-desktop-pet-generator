@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from PIL import Image
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen import vrm_library
 
@@ -43,6 +45,29 @@ class VrmActivationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different model or source'):
                 build()
             self.assertEqual([item.name for item in (library/'releases').iterdir()], [revision])
+
+    def test_painted_expressions_are_part_of_the_verified_outfit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dist = root/'dist'
+            dist.mkdir()
+            (dist/'index.html').write_text('preview')
+            (dist/'host.js').write_text('host')
+            model, paint = root/'body.vrm', root/'paint.png'
+            model.write_bytes(glb('VRMC_vrm', {}))
+            Image.new('RGB', (48, 32)).save(paint)
+            points = [18, 20, 36, 20, 27, 30, 6, 5, 3]
+            library = root/'library'
+            release = vrm_library.build(library, [('one', model)], [], dist,
+                                        faces={'one': points}, expressions={'one': paint})
+            base, manifest = vrm_library.verify(library, release['revision'])
+            entry = manifest['outfits']['one']
+            self.assertEqual(entry['face'], points)
+            frozen = base/entry['expressions']['url']
+            self.assertEqual(frozen.read_bytes(), paint.read_bytes())
+            frozen.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'resource changed'):
+                vrm_library.select(library, release['revision'])
 
     def test_resource_change_activation_and_rollback(self):
         with tempfile.TemporaryDirectory() as folder:
