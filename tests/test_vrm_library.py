@@ -7,6 +7,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen import vrm_library
+from petgen.vrm_dock import place
+
+
+class MiniBarTests(unittest.TestCase):
+    def test_top_edge_and_second_monitor(self):
+        self.assertEqual(place((550, 0, 650, 40), (200, 250), (0, 0, 1280, 720)), (500, 44))
+        self.assertEqual(place((-80, 580, 0, 620), (200, 250), (-1280, 0, 0, 720)), (-200, 326))
+        self.assertEqual(place((0, 210, 100, 320), (200, 250), (0, 0, 1280, 500)), (104, 140))
 
 
 def glb(extension, extras):

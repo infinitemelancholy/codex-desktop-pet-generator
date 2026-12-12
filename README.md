@@ -118,6 +118,8 @@ python $cli vrm-window --library $library --revision $build.revision --outfit de
 python $cli vrm-export --library $library --revision $build.revision --outfit default --action dance --output dance.webm
 ```
 
+如果 Windows 迷你界面只显示输入栏，已配置本机桌宠连接的用户可在 `vrm-window` 后加 `--follow-mini`。它会把透明窗口放在输入栏上方，贴近屏幕上沿时改放下方。隐藏输入栏、恢复原生角色或关闭桌宠会结束本次跟随。窗口只读取输入栏的位置，不读取聊天内容。
+
 Blender 和 VRM Add-on 用于离线编辑模型。运行 `blender --background --python-exit-code 2 --python <技能目录>/scripts/blender_vrm.py -- input.vrm editable.blend` 可保存可编辑工程，交换输入输出格式可导出 VRM。直接导入 VRM、换贴图、播放和导出视频都可独立运行。
 
 ### 在 Codex 的「我的智能伙伴」中显示
