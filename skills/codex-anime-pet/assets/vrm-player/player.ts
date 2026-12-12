@@ -30,7 +30,7 @@ interface ActiveModel {
   vrm: VRM
   mixer: AnimationMixer
   bounds: Box3
-  upperArmAngles: [number, number]
+  relaxedArms: [Quaternion, Quaternion][]
   expression?: Awaited<ReturnType<typeof bindFace>>
 }
 
@@ -42,25 +42,39 @@ const ARMS = [
   ['rightUpperArm', 'rightLowerArm'],
 ] as const
 
-function idleArmAngle(vrm: VRM, arm: typeof ARMS[number]): number {
-  const upper = vrm.humanoid.getNormalizedBoneNode(arm[0])
-  const lower = vrm.humanoid.getNormalizedBoneNode(arm[1])
-  if (!upper || !lower) return 0
-  const towardElbow = lower.getWorldPosition(new Vector3()).sub(upper.getWorldPosition(new Vector3()))
-  if (Math.abs(towardElbow.y) > towardElbow.length() * T_POSE_TILT) return 0
-  const angle = Math.atan2(towardElbow.y, towardElbow.x)
-  if (Math.abs(towardElbow.z) >= Math.abs(towardElbow.x)) return 0
-  const side = Math.sign(towardElbow.x)
-  const target = side > 0 ? -Math.PI * 0.36 : -Math.PI * 0.64
-  return Math.atan2(Math.sin(target - angle), Math.cos(target - angle))
+function restArm(vrm: VRM, arm: typeof ARMS[number]): [Quaternion, Quaternion] {
+  const at = (bone: VRMHumanBoneName) => vrm.humanoid.getNormalizedBoneNode(bone)!.getWorldPosition(new Vector3())
+  const shoulder = at(arm[0]), elbow = at(arm[1])
+  const upper = elbow.clone().sub(shoulder).normalize()
+  if (Math.abs(upper.y) > T_POSE_TILT || Math.abs(upper.z) >= Math.abs(upper.x)) {
+    return [new Quaternion(), new Quaternion()]
+  }
+  const side = Math.sign(upper.x)
+  const wrist = at(side > 0 ? 'leftHand' : 'rightHand')
+  const forearm = wrist.clone().sub(elbow).normalize()
+  const reach = shoulder.distanceTo(elbow) + elbow.distanceTo(wrist)
+  const socket = shoulder.clone().sub(at('spine'))
+  // A forward shoulder socket on a round torso favours a bent arm around
+  // the belly. With narrow shoulders leave space for the sleeve and cuff.
+  const wrap = MathUtils.smoothstep(socket.z / reach, .08, .30)
+  const narrow = 1 - MathUtils.smoothstep(Math.abs(socket.x) / reach, .22, .48)
+  const armAxis = new Vector3(side*(.318+.024*narrow), -1, .106+.033*narrow)
+      .lerp(new Vector3(side*.17, -.68, .72), wrap).normalize()
+  const lowerAxis = new Vector3(side*(.169+.022*narrow), -1, .315+.035*narrow)
+      .lerp(new Vector3(-side*.72, -.08, .69), wrap).normalize()
+  const drop = new Quaternion().setFromUnitVectors(upper, armAxis)
+  const bend = new Quaternion().setFromUnitVectors(forearm.applyQuaternion(drop), lowerAxis)
+  return [drop, drop.clone().invert().multiply(bend).multiply(drop)]
 }
 
 function applyIdle(model: ActiveModel, time: number): void {
-  const { vrm, upperArmAngles } = model
+  const { vrm, relaxedArms } = model
   // Absolute local angles give the same pose at a given preview/export time.
   // Leave the pelvis and legs at rest so both soles stay planted.
   const pose = (bone: VRMHumanBoneName, x: number, y: number, z: number) => {
-    vrm.humanoid.getNormalizedBoneNode(bone)?.rotation.set(x, y, z, 'XYZ')
+    const node = vrm.humanoid.getNormalizedBoneNode(bone)
+    node?.rotation.set(x, y, z, 'XYZ')
+    return node
   }
   const breath = Math.sin(1.72 * time + .13 * Math.sin(.68 * time))
   const sway = .72 * Math.sin(1.07 * time) + .28 * Math.sin(1.89 * time)
@@ -74,8 +88,8 @@ function applyIdle(model: ActiveModel, time: number): void {
     const direction = i === 0 ? 1 : -1
     const drift = Math.sin(1.43 * time + direction * .37) * Math.min(time, 1)
     pose(ARMS[i][0], -.04 * lag * direction, 0,
-      upperArmAngles[i] + direction * (.041 * breath + .022 * drift) - .029 * sway)
-    pose(ARMS[i][1], 0, -.035 * direction * breath, .037 * lag)
+      direction * (.019 * breath + .016 * drift) - .021 * sway)?.quaternion.premultiply(relaxedArms[i][0])
+    pose(ARMS[i][1], 0, -.031 * direction * breath, .018 * lag)?.quaternion.premultiply(relaxedArms[i][1])
     pose(side === 'left' ? 'leftHand' : 'rightHand', .048 * drift, .035 * sway, .069 * drift)
   }
   if (!model.expression) vrm.expressionManager?.setValue('blink', blinkAt(time))
@@ -169,10 +183,10 @@ export class PetPlayer {
         vrm.scene.add(lookAt)
       }
       const bounds = new Box3()
-      const upperArmAngles: [number, number] = [idleArmAngle(vrm, ARMS[0]), idleArmAngle(vrm, ARMS[1])]
+      const relaxedArms = ARMS.map(arm => restArm(vrm, arm))
       const paint = outfit.expressions && await loadAsset(outfit.expressions, this.fetchResource)
       const expression = outfit.face ? await bindFace(vrm, outfit.face, paint?.bytes) : undefined
-      const model = { vrm, mixer: new AnimationMixer(vrm.scene), bounds, upperArmAngles, expression }
+      const model = { vrm, mixer: new AnimationMixer(vrm.scene), bounds, relaxedArms, expression }
       applyIdle(model, 0)
       vrm.update(0)
       bounds.setFromObject(vrm.scene, true)

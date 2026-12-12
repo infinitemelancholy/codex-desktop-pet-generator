@@ -932,6 +932,15 @@ def _front_fit(worker, outfit, action, bindings, motion):
         distances = _contact_envelope(times, measured)
         page.evaluate('() => reviewPlayer.dispose()')
         prepare()
+        crossings = []
+        for i in range(0, len(times), AUTHORING_BATCH):
+            crossings.extend(page.evaluate('q=>frontBatch(q)', dict(times=times[i:i+AUTHORING_BATCH],
+                             distances=distances[i:i+AUTHORING_BATCH], checkCrossing=True)))
+        allowance = _contact_envelope(times, crossings)
+        distances = [[d + extra for d, extra in zip(row, margin, strict=True)]
+                     for row, margin in zip(distances, allowance, strict=True)]
+        page.evaluate('() => reviewPlayer.dispose()')
+        prepare()
         values = []
         for i in range(0, len(times), AUTHORING_BATCH):
             values.extend(page.evaluate('q=>frontBatch(q)', dict(times=times[i:i+AUTHORING_BATCH],
@@ -939,6 +948,7 @@ def _front_fit(worker, outfit, action, bindings, motion):
         clock = page.evaluate('() => reviewPlayer.snapshot()')
         changes = page.evaluate('() => motionFit.stats.changes')
         stats = dict(changes=changes, surfaceSamples=info['samples'], heightMeters=info['height'],
+                     sleeveContactSamples=[sum(row[s] > 0 for row in crossings) for s in (0, 1)],
                      sourceContactSamples=[sum(row[s] > 0 for row in measured) for s in (0, 1)],
                      maxRequestedClearanceMeters=list(map(max, zip(*measured))))
         return times, values, stats, clock, regular, authored

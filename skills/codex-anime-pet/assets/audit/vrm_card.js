@@ -8,7 +8,7 @@
   const ctx = atlas.getContext('2d')
   ctx.imageSmoothingQuality = 'high'
   const {active, scene, camera, renderer} = reviewPlayer
-  const {vrm, upperArmAngles} = active
+  const {vrm, relaxedArms} = active
   const node = name => vrm.humanoid.getNormalizedBoneNode(name)
   const source = renderer.domElement
   camera.zoom = 0.80
@@ -22,7 +22,13 @@
     const spine = node('spine').rotation
     const arms = ['left', 'right']
     arms.forEach((side, i) => {
-      node(side + 'UpperArm').rotation.z = upperArmAngles[i]
+      if (relaxedArms) {
+        node(side + 'UpperArm').quaternion.copy(relaxedArms[i][0])
+        node(side + 'LowerArm').quaternion.copy(relaxedArms[i][1])
+      } else {
+        // Older releases carry their own immutable player.
+        node(side + 'UpperArm').rotation.z = active.upperArmAngles[i]
+      }
     })
     let lift = 0
     if (row === 0 && col !== 6) {

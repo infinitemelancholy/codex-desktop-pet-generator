@@ -102,6 +102,7 @@ vec3 petExpression(vec3 base, vec2 tex) {
 // The base map keeps its iris detail, hairline, silhouette and lighting.
 const portraitShader = /* glsl */ `
 uniform sampler2D petPaint;
+uniform vec4 petMood;
 uniform vec2 petTile;
 uniform vec4 petEyes;
 uniform vec2 petMouth;
@@ -118,23 +119,38 @@ vec3 petExpression(vec3 base, vec2 uv) {
   vec2 center = (petEyes.xy+petEyes.zw)*.5;
   vec2 h = normalize(petEyes.zw-petEyes.xy);
   mat2 axis = mat2(h.x,-h.y,h.y,h.x);
-  vec2 q = axis*(pos-center);
-  vec2 mouth = axis*(petMouth-center);
-  vec2 point = vec2(.52,.615)+vec2(.45*q.x/distance(petEyes.xy,petEyes.zw), .185*q.y/mouth.y);
-  bool closed = petTile.y>.5 && petTile.x<1.5;
-  vec2 eye = pos.x < center.x ? petEyes.xy : petEyes.zw;
+  vec2 eye = dot(pos-center,h)<0. ? petEyes.xy : petEyes.zw;
   vec2 local = (axis*(pos-eye))/petRadii.xy;
-  if (closed) {
-    float eyes = 1.-smoothstep(1.,1.42,length(local*vec2(.91,1.)));
-    base = mix(base,facePaint(point),eyes);
-  } else {
-    float iris = 1.-smoothstep(.23,.70,length(local));
-    base = mix(base,texture2D(map,uv-petGaze*iris*petRadii.xy/size).rgb,iris);
+  float iris = 1.-smoothstep(.23,.70,length(local));
+  base = mix(base,texture2D(map,uv-petGaze*iris*petRadii.xy/size).rgb,iris);
+  float shut = petMood.w;
+  if (shut>.001 && length(local)<1.68) {
+    // Slide the painted lashes over a stationary iris. The upper lid
+    // travels farther, while the lower lid rises with the cheek.
+    float happy = smoothstep(.38,.92,petMood.y);
+    float x = local.x;
+    float x2 = min(1.,x*x);
+    float openTop = -.81+.54*x2;
+    float meeting = mix(.27-.19*x2,-.09+.34*x2,happy);
+    float top = mix(openTop,meeting,shut);
+    float bottom = mix(1.07-.39*x2,meeting,shut);
+    float cover = max(smoothstep(-.16,.03,top-local.y),
+                      smoothstep(-.06,.12,local.y-bottom));
+    float mask = 1.-smoothstep(1.02,1.32,length(local*vec2(.90,1.)));
+    float dx = dot(eye-center,h)<0. ? -1. : 1.;
+    float tileX = .52+dx*.221+x*.133;
+    float travel = local.y-top;
+    vec2 at = vec2(tileX,.648-.011*dx+(travel+meeting)*.112);
+    // Sample only skin and the lash line. Bangs and the jaw stay on the base mesh.
+    at.y = clamp(at.y,.562,.735);
+    vec3 relaxed = texture2D(petPaint,(vec2(0.,1.)+at)/vec2(3.,2.)).rgb;
+    vec3 smiling = texture2D(petPaint,(vec2(1.,1.)+at)/vec2(3.,2.)).rgb;
+    vec3 lid = mix(relaxed,smiling,happy);
+    float opacity = max(cover,smoothstep(.84,.99,shut));
+    base = mix(base,lid,mask*opacity*smoothstep(.0,.18,shut));
   }
-  if (petTile.x==1. || (petTile.x==2. && petTile.y==0.)) {
-    float blush = 1.-smoothstep(.1,1.,length((local-vec2(.0,1.24))*vec2(.97,1.86)));
-    base = mix(base,vec3(1.,.31,.32),blush*(closed?.3:.17));
-  }
+  float blush = 1.-smoothstep(.05,1.,length((local-vec2(.0,1.22))*vec2(.96,1.83)));
+  base = mix(base,vec3(1.,.39,.39),blush*(.085*petMood.x+.10*petMood.y));
   vec2 m = axis*(pos-petMouth)/petRadii.x;
   vec2 at = vec2(.52,.802)+m*vec2(.12,.105);
   float region = 1.-smoothstep(.55,.95,length(m*vec2(1.,1.57)));
@@ -201,22 +217,20 @@ export async function bindFace(vrm: VRM, points: number[], paint?: ArrayBuffer) 
   })
   if (!attached) throw new Error('No generated front face material for these landmarks')
   function update(time: number, dancing: boolean, touch: number) {
-    const t = (time * (dancing ? 1.4 : 1)) % 13
+    const t = time % 13
     const reaction = pulse(touch, 0, 2.1, .26)
     const smile = Math.max(reaction, pulse(t, .55, 4.72, .82) + pulse(t, 8.1, 11.65, .8))
     const joy = Math.max(pulse(touch, .12, 1.72, .33), pulse(t, 2, 4.1, .48) + .63 * pulse(t, 9.28, 10.72, .45))
-    const surprise = pulse(t, 5.52, 6.82, .36) * (1 - reaction)
-    const shut = Math.max(pulse(touch, .32, 1.24, .22), pulse(t, 3.08, 3.91, .23),
+    const surprise = dancing ? 0 : pulse(t, 5.52, 6.82, .36) * (1 - reaction)
+    const shut = Math.max(pulse(touch, .32, .95, .16), dancing ? 0 : pulse(t, 3.16, 3.61, .15),
       blinkAt(time) * (1 - surprise))
     gaze.set(.12 * (pulse(t, .24, 1.9, .19) - pulse(t, 5.03, 6.89, .17)),
       .069 * (pulse(t, 7.25, 8.9, .24) - surprise))
-    if (portrait) {
-      const frame = shut > .45 ? (joy > .2 ? 4 : 3) :
-        surprise > .52 ? 5 : joy > .46 ? 2 : smile > .3 ? 1 : 0
-      tile.set(frame % 3, Math.floor(frame / 3))
-      return
-    }
     mood.set(smile, joy, surprise, shut)
+    if (portrait) {
+      const frame = surprise > .52 ? 5 : joy > .46 ? 2 : smile > .3 ? 1 : 0
+      tile.set(frame % 3, Math.floor(frame / 3))
+    }
   }
   return { update, dispose() {
     portrait?.dispose()

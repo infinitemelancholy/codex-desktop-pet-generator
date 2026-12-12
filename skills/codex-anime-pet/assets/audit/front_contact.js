@@ -135,8 +135,30 @@
     hand.quaternion.copy(rotation(hand.parent).invert().multiply(swing).multiply(world))
     hand.updateMatrixWorld(true)
   }
+  // A hand cleared against the torso can still land inside the opposite sleeve.
+  // Measure the fitted pose, then let the caller ease the correction in time.
+  function crossing([upper,lower,hand], side) {
+    const wrist = position(hand)
+    const reach = wrist.distanceTo(position(lower))
+    const palm = wrist.addScaledVector(tips[side].clone().applyQuaternion(rotation(hand)), .16*reach)
+    const [otherUpper,otherLower,otherHand] = arms[1-side].map(position)
+    const radius = Math.min(.045*height,.43*reach)
+    let clearance = 0
+    for (const [start,end] of [[otherUpper,otherLower],[otherLower,otherHand]]) {
+      const segment = end.clone().sub(start)
+      const along = Math.max(0,Math.min(1,
+          ((palm.x-start.x)*segment.x+(palm.y-start.y)*segment.y) /
+          Math.max(1e-10,segment.x**2+segment.y**2)))
+      const nearest = start.clone().addScaledVector(segment,along)
+      const distance = Math.hypot(nearest.x-palm.x,nearest.y-palm.y)
+      if (distance >= radius) continue
+      const extra = nearest.z + Math.sqrt(radius**2-distance**2) - palm.z
+      clearance = Math.max(clearance, Math.min(.55*reach,extra))
+    }
+    return clearance
+  }
   const changes = motionFit.stats.changes
-  window.frontBatch = ({times,distances}) => times.map((time,i)=>{
+  window.frontBatch = ({times,distances,checkCrossing}) => times.map((time,i)=>{
     if (time>motionFit.last) player.step(time-motionFit.last)
     motionFit.last=time
     if (Math.abs(player.snapshot().time-time)>1e-6) throw new Error('Source pose was skipped')
@@ -154,6 +176,11 @@
     const saved=arms.map(chain=>chain.map(b=>b.quaternion.clone().normalize()))
     arms.forEach((arm,side)=>apply(arm,distances[i][side]))
     arms.forEach(alignHand)
+    if (checkCrossing) {
+      const offsets = arms.map(crossing)
+      arms.forEach((chain,side)=>chain.forEach((b,j)=>b.quaternion.copy(saved[side][j])))
+      return offsets
+    }
     const initial = arms.flatMap((chain,side) => chain.map((bone,j) => [bone,saved[side][j]]))
     const before = new Map(initial)
     const values=motionFit.source.map(entry=>{
