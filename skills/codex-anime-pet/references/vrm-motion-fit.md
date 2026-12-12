@@ -21,6 +21,12 @@ For video observations, `vrm-reference-motion --weight-shift` smooths joint dire
 
 Design references include [Animated Drawings' joint mapping](https://github.com/facebookresearch/AnimatedDrawings/blob/main/animated_drawings/model/retargeter.py), [KalidoKit's hip solver](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcHips.ts) and [Deep Motion Editing's foot contact handling](https://github.com/DeepMotionEditing/deep-motion-editing/blob/master/retargeting/models/IK.py).
 
+## Foreground selection in chat
+
+The chat flow keeps a source-frame index map for one continuous full-body track. The candidate needs visible torso landmarks in every frame of a single shot and central, full-body coverage in at least 90% of frames. Competing foreground detections, an abrupt torso displacement or another box covering the torso centre require review. Check the automatic map in the render directory against the video. An explicit track or frame map on the render command overrides automatic selection.
+
+The distinction between tracking and subject choice follows [ByteTrack's association code](https://github.com/FoundationVision/ByteTrack/blob/main/yolox/tracker/byte_tracker.py) and [demo filters](https://github.com/FoundationVision/ByteTrack/blob/main/tools/demo_track.py). [Tracker tests](https://github.com/ultralytics/ultralytics/blob/main/tests/test_python.py) illustrate why detection order can change. The generator uses its own torso and shot checks.
+
 ## When hands sink into the chest or sleeves
 
 Use `--front-contact` for an action with hands intended to pass in front of a clothed torso. This option uses the player stored in the selected revision and the original action, including when the revision already contains a fitted clip. It samples the skin along the chest's forward direction, eases toward the measured clearance, solves shoulder and elbow reach at fixed arm lengths and limits folded wrists. The solver works in the avatar's coordinate system through turns. It does not force one hand through the other during a crossing. It requires a skinned torso and two modeled hands.

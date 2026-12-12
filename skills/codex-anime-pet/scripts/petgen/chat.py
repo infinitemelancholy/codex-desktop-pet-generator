@@ -1,11 +1,64 @@
 """Run the two-attachment chat workflow. Codex supplies intermediate art locally."""
 from collections import Counter
 import json
+from math import hypot
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import project, vrm_library
 from .project_lock import project_write_lock
+
+
+def _foreground_track(frames):
+    """Follow one uninterrupted, central full-body subject past edge detections."""
+    if len({row['shotId'] for row in frames}) != 1:
+        return None
+    # Score all visible people together. Several visitors must not look like
+    # a single unobstructed solo just because the tracker changed their IDs.
+    coverage = Counter()
+    candidates = {}
+    for row in frames:
+        width, height = row['width'], row['height']
+        for index, person in enumerate(row['observations']):
+            if person.get('inferenceKind') != 'detected-person':
+                continue
+            joints = {j['name']: j for j in person['joints']
+                      if j['score'] >= .3 and 0 <= j['x'] < width and 0 <= j['y'] < height}
+            torso = [joints[k] for k in ('left_hip', 'right_hip', 'left_shoulder', 'right_shoulder')
+                     if k in joints]
+            if len(torso) < 3:
+                continue
+            x = sum(j['x'] for j in torso)/len(torso)
+            y = sum(j['y'] for j in torso)/len(torso)
+            track = person['actorTrackId']
+            box = person['bbox']
+            size = box[3] - box[1]
+            candidates.setdefault(track, []).append((index, x, y, size))
+            if (.2*width < x < .8*width and size >= .35*height
+                    and ('left_ankle' in joints or 'right_ankle' in joints)
+                    and ('left_knee' in joints or 'right_knee' in joints)):
+                coverage[track] += 1
+    if not coverage:
+        return None
+    track, hits = coverage.most_common(1)[0]
+    path = candidates[track]
+    count = len(frames)
+    if len(path) != count or hits < .9*count or sum(coverage.values())-hits > .1*count:
+        return None
+    # The box tracker flags near ties when people enter from the edge.
+    # Require a continuous torso even at those frames and reject close passes.
+    for i, (index, x, y, size) in enumerate(path):
+        if i:
+            _, px, py, prev_size = path[i-1]
+            if hypot(x-px, y-py) > .12*min(size, prev_size):
+                return None
+        for j, other in enumerate(frames[i]['observations']):
+            if j == index or other.get('inferenceKind') != 'detected-person':
+                continue
+            a, b, c, d = other['bbox']
+            if a <= x <= c and b <= y <= d:
+                return None
+    return track, {row['sourceFrameId']: point[0] for row, point in zip(frames, path, strict=True)}
 
 
 def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expressions=None,
@@ -51,6 +104,10 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
             actor = saved.get('actor')
             if saved.get('selection'):
                 selection = root/'renders'/saved['revision']/'selection.json'
+        auto = None
+        if not actor and not selection and len(tracks) > 1:
+            auto = _foreground_track(report['frames'])
+            context['foregroundTrack'] = auto[0] if auto else None
         if sheet:
             texture = project.import_reference(root, sheet, role='surface', origin='generated',
                                                references=(art['id'],), receipt='chat-cutouts-v1')
@@ -77,13 +134,13 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
             proportions = saved['proportions']
         prefs = dict(sheet=texture['id'], proportions=proportions, body=body, face=face,
                      paint=paint['id'] if paint else None)
-        if not actor and not selection and len(tracks) > 1:
+        if not actor and not selection and not auto and len(tracks) > 1:
             project.write_json(settings, prefs)
             return dict(status='needs_subject_review', **context)
         mapping = json.loads(selection.read_bytes()) if selection else None
         if selection and not isinstance(mapping, dict):
             raise ValueError('Select the dancer using a source-frame to observation-index object')
-        receipt = render(root, result, context, proportions, actor, mapping)
+        receipt = render(root, result, context, proportions, actor, auto[1] if auto else mapping)
         project.write_json(settings, dict(**prefs, revision=receipt['revision'],
                            analysis=receipt['motion']['observationSha256'], actor=actor, selection=mapping is not None))
         return receipt

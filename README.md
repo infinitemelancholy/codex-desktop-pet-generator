@@ -44,7 +44,7 @@ python scripts/pet.py vrm-setup
 python scripts/pet.py from-chat --image "character.png" --video "dance.mp4"
 ```
 
-命令按两份输入的内容复用本机项目。遇到 `needs_artwork`，Codex 用图像工具制作透明部件图，检查服装、头发和面部位置，再带上部件图继续。遇到 `needs_subject_review`，Codex 核对镜头中的舞者。多人混拍时，用户可以指定跟随谁。单独运行命令行需自行提供这些中间结果。
+命令按两份输入的内容复用本机项目。遇到 `needs_artwork`，Codex 用图像工具制作透明部件图，检查服装、头发和面部位置，再带上部件图继续。如果主舞者全程入镜且旁人只在边缘短暂出现，生成器会返回自动选择的 `foregroundTrack`。多人同台、轨迹中断或换镜时，Codex 根据 `needs_subject_review` 核对舞者，优先采用用户指定的主体。单独运行命令行需自行提供这些中间结果。
 
 返回 `rendered` 后，打开 `output.path` 查看 1920×1080、60 帧/秒的透明视频。`checks` 包含待机和完整舞蹈的手掌遮挡、画面边缘和肢体长度检查。`needsReview` 为真时，从对应的 `firstReviewSeconds` 附近开始回看。还需检查换向、表情和脚步。生成过程不会覆盖当前桌宠。
 
