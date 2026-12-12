@@ -19,6 +19,8 @@ Each `--fit` accepts one outfit, action and candidate file. The build checks bot
 
 For an upright T-pose, the player keeps the wrist near the hip in profile by moving the upper arm slightly back and softening the elbow. The palm turns partway toward the thigh. The amount depends on the shoulder sockets relative to reach. A round body with forward sockets keeps the arms wrapped around the belly. For humanoid cutouts the template checks the garment at cuff height. When both sides flare beyond a hanging sleeve, it moves both arm sockets and their painted layers forward by at most four additional percent of reach. A one-sided attachment does not count as skirt width. The same rest rotations drive the gallery card. Authored clips supply their own joint rotations.
 
+For a cape that widens above a narrow cuff, the cutout mesh also measures both sides along the resting forearm. Where the fabric reaches the arm, the outer panel rolls toward the back with a gradual transition at the elbow and wrist. This preserves the front silhouette and leaves the skeleton in place. The side view still needs inspection. The segment and triangle checks draw on the [three.js capsule example](https://github.com/mrdoob/three.js/blob/dev/examples/jsm/math/Octree.js).
+
 Review the silhouette from the front, in profile and during a full turn. Check that the cuff clears the back of the garment when the elbow swings back. The implementation uses [three.js quaternion alignment](https://github.com/mrdoob/three.js/blob/dev/src/math/Quaternion.js) and [three-vrm rest transforms](https://github.com/pixiv/three-vrm/blob/dev/packages/three-vrm-core/src/humanoid/VRMRig.ts).
 
 ## Front panels and sleeves

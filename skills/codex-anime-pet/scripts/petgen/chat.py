@@ -129,12 +129,14 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
             raise ValueError('No tracked dancer in this video. Inspect the input and detection report')
         settings = root/'chat.json'
         saved = json.loads(settings.read_bytes()) if settings.is_file() else {}
+        face_source = 'explicit' if face is not None else None
         if workspace is None and not saved and not sheet:
             previous = _previous_artwork(root.parent, image_id, body)
             if previous:
                 artwork, folder, sheet, paint = previous
                 body = artwork['body']
-                face = face if face is not None else artwork['face']
+                if face is None and artwork['face']:
+                    face, face_source = artwork['face'], 'reused'
                 proportions = proportions if proportions is not None else artwork['proportions']
                 expressions = expressions or paint
                 context['artworkFrom'] = str(folder)
@@ -160,9 +162,9 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
             instruction = project.SKILL_ROOT/'references'/template
             return dict(status='needs_artwork', prompt=instruction.read_text('utf8'), **context)
         context['sheet'] = str(root/texture['path'])
-        if face is None and saved.get('sheet') == texture['id']:
-            face = saved.get('face')
-        context['face'] = face
+        if face is None and saved.get('sheet') == texture['id'] and body == saved.get('body') and saved.get('face'):
+            face, face_source = saved['face'], 'saved'
+        context.update(face=face, faceSource=face_source)
         if expressions:
             paint = project.import_reference(root, expressions, role='surface', origin='generated',
                                              references=(texture['id'],), receipt='chat-expressions-v1')
@@ -181,13 +183,14 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
         if selection and not isinstance(mapping, dict):
             raise ValueError('Select the dancer using a source-frame to observation-index object')
         receipt = render(root, result, context, proportions, actor, auto[1] if auto else mapping)
+        prefs['face'] = receipt['face']
         project.write_json(settings, dict(**prefs, revision=receipt['revision'],
                            analysis=receipt['motion']['observationSha256'], actor=actor, selection=mapping is not None))
         return receipt
 
 
 def render(root, observations, context, proportions, actor, mapping):
-    from . import chat_review, image_model, sheet_model
+    from . import chat_review, face_landmarks, image_model, sheet_model
     from .vrm_reference_motion import build_motion
     from .vrm_fit_motion import fit_motion
     from .vrm_export import export_video
@@ -197,10 +200,16 @@ def render(root, observations, context, proportions, actor, mapping):
         work = Path(plain(tmp))
         recipe, model = work/'parts.json', work/'outfit.vrm'
         raw, fitted = work/'dance.vrma', work/'fitted.vrma'
-        if context['body'] == 'compact':
-            sheet_model.register_compact(context['sheet'], recipe, *(proportions or ()))
+        compact = context['body'] == 'compact'
+        if compact:
+            parts = sheet_model.register_compact(context['sheet'], recipe, *(proportions or ()))
         else:
-            sheet_model.register(context['sheet'], recipe, **dict(zip(('chin','hem','hair'), proportions or ())))
+            parts = sheet_model.register(context['sheet'], recipe, **dict(zip(('chin','hem','hair'), proportions or ())))
+        if context['face'] is None:
+            face = face_landmarks.locate(parts, compact)
+            context = dict(context, face=face, faceSource='detected' if face else 'unresolved')
+            if not face and context['expressions']:
+                raise ValueError('Could not place the expression sheet. Measure --face on the front cutout')
         image_model.build(recipe, model)
         motion = build_motion(observations, model, raw, actor_track_id=actor, selection=mapping,
                               broad_feet=True, weight_shift=True)
@@ -218,6 +227,8 @@ def render(root, observations, context, proportions, actor, mapping):
             project.write_json(destination/'selection.json', mapping)
     video = export_video(library, revision, 'default', 'dance', destination/'dance.webm')
     checks = chat_review.inspect(library/'releases'/revision, video)
+    if context['face'] is None:
+        checks.update(needsReview=True, faceReview='Check for a visible face and supply --face if present')
     receipt = dict(status='rendered', library=str(library), revision=revision, output=video, checks=checks,
                    recipe=str(destination/'parts.json'), fitSha256=fit['fitSha256'],
                    motion={k:v for k,v in motion.items() if k != 'output'}, **context)

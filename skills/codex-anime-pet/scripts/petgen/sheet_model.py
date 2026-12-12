@@ -208,7 +208,7 @@ def register_compact(sheet, output, shoulder=.36, base=.82, reach=.28):
     return recipe
 
 
-def volume(atlas, part, height):
+def volume(atlas, part, height, rest=None):
     from scipy.ndimage import distance_transform_edt
     from .image_volume import build_layer_volume, _normals
 
@@ -248,6 +248,21 @@ def volume(atlas, part, height):
         overhang = abs(pixel_x-center) - radius
         extension = np.clip((overhang-3.) / (.09*tile.shape[1]), 0, 1)
         pos[:,2] -= extension * (pos[:,2]*.68 + part['thickness']*height*.61)
+        if rest is not None and part.get('sleeveClearance'):
+            # A cape may flare at the elbow and taper before the cuff.
+            # Roll both cloth surfaces behind the resting forearm, keeping
+            # the painted outline, panel thickness and all joints in place.
+            for side, sign in (('left', 1), ('right', -1)):
+                shoulder = rest[side+'UpperArm']
+                reach = np.linalg.norm(rest[side+'Hand'] - shoulder)
+                along = (pos[:, 1]-shoulder[1])/reach
+                # Match the hanging directions in restArm. Allow for inward sway.
+                edge = abs(shoulder[0]-500.) + reach*(.275*along-.04)
+                contact = np.clip((radius*w/tile.shape[1]-edge)/(.035*reach), 0, 1)
+                across = sign*(pos[:, 0]-500.) - edge
+                roll = np.clip((across/reach+.13)/.17, 0, 1)
+                band = np.clip((along-.25)/.25, 0, 1)*np.clip((1.19-along)/.25, 0, 1)
+                pos[:, 2] -= .11*reach*contact*band*roll*(1-extension)
     region['normals'] = _normals(pos, region['triangles'])
     region['fit_to_front'] = False
     if 'rearCrop' in part:

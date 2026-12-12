@@ -24,7 +24,7 @@ def parser():
     chat.add_argument('--sheet', type=Path, help='Reviewed cutouts produced by the image tool')
     chat.add_argument('--expressions', type=Path, help='Reviewed three by two PNG expression sheet')
     chat.add_argument('--face', type=float, nargs=9, metavar='PX',
-                      help='Eye centres, mouth centre, eye radii and mouth half width within the cropped face texture')
+                      help='Override automatic detection with eye centres, mouth centre, eye radii and mouth half width in the cropped face texture')
     chat.add_argument('--proportions', type=float, nargs=3, metavar=('A', 'B', 'C'),
                       help='Chin, hem, hair tip y or compact shoulder y, body base y, arm length. Fractions of height')
     subject = chat.add_mutually_exclusive_group()

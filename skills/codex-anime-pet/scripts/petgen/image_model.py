@@ -272,7 +272,7 @@ def build(parts_file, output, rig_file=None):
             opts['side_origin_x'] = part['sideOriginX']
         if part.get('surface') == 'cutout':
             from .sheet_model import volume as cutout_volume
-            regions.append(cutout_volume(rgba, part, figure_height))
+            regions.append(cutout_volume(rgba, part, figure_height, rest))
             observed.append(None)
             continue
         if part.get('surface') == 'sweep':

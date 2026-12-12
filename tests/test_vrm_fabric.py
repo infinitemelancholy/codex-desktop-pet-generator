@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
 from petgen.image_fabric import build_fabric, sleeve_clearance
-from petgen.sheet_model import register
+from petgen.sheet_model import register, volume
 
 
 def test_front_panel_uses_each_sleeves_flare_and_excludes_the_hand():
@@ -70,6 +70,29 @@ def test_flared_skirt_leaves_room_for_hanging_arms_but_a_side_attachment_does_no
     flared = arm()
     assert flared[0, 2] > straight[0, 2]
     np.testing.assert_allclose(np.diff(flared, axis=0), np.diff(straight, axis=0))
+
+
+def test_a_flare_above_the_cuff_yields_to_the_forearm_without_changing_the_outline():
+    # The sleeve ends at y=600. A single measurement there misses the cape.
+    cloth = np.zeros((200, 200, 4), dtype=np.uint8)
+    cloth[:, 50:150, 3] = 255
+    cloth[80:135, 10:190, 3] = 255
+    panel = dict(id='outfit', crop=[0, 0, 200, 200], placement=[300, 300, 400, 400],
+                 centerDepth=0, thickness=.19, sleeveClearance=True)
+    joints = {}
+    for side, sign in [('left', 1), ('right', -1)]:
+        joints[side+'UpperArm'] = np.array([500+sign*100, 340, 20])
+        joints[side+'Hand'] = np.array([500+sign*100, 600, 20])
+    original = volume(cloth, panel, 1000)['positions']
+    fitted = volume(cloth, panel, 1000, joints)['positions']
+    np.testing.assert_array_equal(original[:, :2], fitted[:, :2])
+    x, y, z = original.T
+    delta = z - fitted[:, 2]
+    for sign in (1, -1):
+        edge = (sign*(x-500) > 158) & (y > 510) & (y < 545)
+        assert delta[edge].min() > 0
+    # The centre of the bodice and the skirt below the wrist stay fixed.
+    np.testing.assert_array_equal(delta[(abs(x-500)<50) | (y>610)], 0)
 
 
 def test_garment_and_lining_keep_independent_texels_after_packing():

@@ -46,6 +46,8 @@ python scripts/pet.py from-chat --image "character.png" --video "dance.mp4"
 
 命令按两份输入的内容复用本机项目。遇到 `needs_artwork`，Codex 用图像工具制作透明部件图，检查服装、头发和面部位置，再带上部件图继续。如果主舞者全程入镜且旁人只在边缘短暂出现，生成器会返回自动选择的 `foregroundTrack`。多人同台、轨迹中断或换镜时，Codex 根据 `needs_subject_review` 核对舞者，优先采用用户指定的主体。单独运行命令行需自行提供这些中间结果。
 
+生成器会在正面头部或连体角色的部件图上定位双眼和嘴。检测结果写在 `face` 中，`faceSource` 说明坐标来源。Codex 需检查眨眼、微笑和惊讶时五官的位置。如果定位失败，`faceSource` 为 `unresolved`，成片会标出 `checks.faceReview`。有可见五官时，Codex 从部件图量取坐标并用 `--face` 校正。
+
 返回 `rendered` 后，打开 `output.path` 查看 1920×1080、60 帧/秒的透明视频。`checks` 包含待机和完整舞蹈的手掌遮挡、脚部包围盒重叠、画面边缘和肢体长度检查。待机时还会检查小臂是否被衣服大面积遮住。`needsReview` 为真时，从对应的 `firstReviewSeconds` 附近开始回看。还需检查换向、表情和脚步。生成过程不会覆盖当前桌宠。
 
 完整的角色制作流程见[技能使用说明](skills/codex-anime-pet/SKILL.md)，浮窗的运行条件、安装和恢复步骤见[桌面宿主指南](skills/codex-anime-pet/references/codex-target.md)。
