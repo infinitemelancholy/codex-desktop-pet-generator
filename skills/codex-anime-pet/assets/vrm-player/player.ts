@@ -52,16 +52,21 @@ function restArm(vrm: VRM, arm: typeof ARMS[number]): [Quaternion, Quaternion] {
   const side = Math.sign(upper.x)
   const wrist = at(side > 0 ? 'leftHand' : 'rightHand')
   const forearm = wrist.clone().sub(elbow).normalize()
-  const reach = shoulder.distanceTo(elbow) + elbow.distanceTo(wrist)
+  const lowerLength = elbow.distanceTo(wrist)
+  const reach = shoulder.distanceTo(elbow) + lowerLength
   const socket = shoulder.clone().sub(at('spine'))
   // A forward shoulder socket on a round torso favours a bent arm around
   // the belly. With narrow shoulders leave space for the sleeve and cuff.
   const wrap = MathUtils.smoothstep(socket.z / reach, .08, .30)
   const narrow = 1 - MathUtils.smoothstep(Math.abs(socket.x) / reach, .22, .48)
-  const armAxis = new Vector3(side*(.318+.024*narrow), -1, .106+.033*narrow)
-      .lerp(new Vector3(side*.17, -.68, .72), wrap).normalize()
-  const lowerAxis = new Vector3(side*(.169+.022*narrow), -1, .315+.035*narrow)
-      .lerp(new Vector3(-side*.72, -.08, .69), wrap).normalize()
+  // Keep the elbow low. Give a shorter forearm a little more lateral
+  // room at the cuff and bend forward, without lifting the shoulder.
+  const short = 1 - MathUtils.smoothstep(lowerLength / reach, .40, .52)
+  const armAxis = new Vector3(side * (.318 + .024 * narrow), -1, .060 + .033 * narrow)
+      .lerp(new Vector3(side * .17, -.68, .72), wrap).normalize()
+  const clearance = .222 + .020 * narrow + .085 * short
+  const lowerAxis = new Vector3(side * clearance, -1, .388 + .065 * short)
+      .lerp(new Vector3(-side * .72, -.08, .69), wrap).normalize()
   const drop = new Quaternion().setFromUnitVectors(upper, armAxis)
   const bend = new Quaternion().setFromUnitVectors(forearm.applyQuaternion(drop), lowerAxis)
   return [drop, drop.clone().invert().multiply(bend).multiply(drop)]
@@ -89,8 +94,10 @@ function applyIdle(model: ActiveModel, time: number): void {
     const drift = Math.sin(1.43 * time + direction * .37) * Math.min(time, 1)
     pose(ARMS[i][0], -.04 * lag * direction, 0,
       direction * (.019 * breath + .016 * drift) - .021 * sway)?.quaternion.premultiply(relaxedArms[i][0])
-    pose(ARMS[i][1], 0, -.031 * direction * breath, .018 * lag)?.quaternion.premultiply(relaxedArms[i][1])
-    pose(side === 'left' ? 'leftHand' : 'rightHand', .048 * drift, .035 * sway, .069 * drift)
+    const follow = Math.sin(1.43 * time + direction * .37 - .52)
+    pose(ARMS[i][1], 0, -direction * (.033 * breath + .025 * drift),
+      .018 * lag + .023 * direction * follow)?.quaternion.premultiply(relaxedArms[i][1])
+    pose(side === 'left' ? 'leftHand' : 'rightHand', .048 * drift, .035 * sway, .056 * follow)
   }
   if (!model.expression) vrm.expressionManager?.setValue('blink', blinkAt(time))
 }
@@ -311,7 +318,9 @@ export class PetPlayer {
     const center = model.bounds.getCenter(this.viewTarget)
     const side = Math.abs(Math.sin(this.yaw))
     const front = Math.abs(Math.cos(this.yaw))
-    const projectedWidth = front * size.x + side * size.z
+    // In a tall desktop slot allow a near-square sweep for moving hair and
+    // outstretched hands. Use one framing for idle and dance to avoid zoom jumps.
+    const projectedWidth = Math.max(front * size.x + side * size.z, .955 * size.y)
     const aspect = width / height
     const halfHeight = Math.max(size.y / 2, projectedWidth / aspect / 2) * FRAME_MARGIN
     const distance = Math.max(size.x, size.y, size.z) * 5
