@@ -22,6 +22,39 @@ def _fabric_chart(image, pixels, unit, shape):
     return chart, (xy + .5 - [x, y]) / [end_x - x, end_y - y]
 
 
+def sleeve_clearance(parts, regions, rest, meters):
+    """Measure the torso and both sleeves before the arms rotate into the T pose."""
+    pairs = list(zip(parts, regions, strict=True))
+    panels = [region['positions'] for part, region in pairs if part.get('sleeveClearance')]
+    if not panels:
+        return None
+    torso = np.concatenate(panels) - rest['chest']
+    radius = np.linalg.norm(torso[:, [0, 2]], axis=1).max()
+    if radius <= 0:
+        raise ValueError('sleeveClearance needs a front panel with measurable width or depth')
+    arms = []
+    for side in ('left', 'right'):
+        lower = side+'LowerArm'
+        sleeves = [region['positions'] for part, region in pairs
+                   if lower in part['bones'] and side+'Hand' not in part['bones']]
+        if not sleeves:
+            raise ValueError(f'sleeveClearance needs a sleeve bound to {lower}')
+        points = np.concatenate(sleeves)-rest[lower]
+        axis = rest[side+'Hand']-rest[lower]
+        along = (points @ axis)/(axis @ axis)
+        widths = np.linalg.norm(points-along[:, None]*axis, axis=1)
+        # A flared sleeve can be much wider near the elbow than at the wrist.
+        # Fill gaps in sparse grids from adjacent measured cross sections.
+        stations = np.linspace(0., 1., 6)
+        radii = np.array([widths[np.abs(along-t) <= .1].max(initial=0.) for t in stations])
+        measured = radii > 0
+        if not measured.any():
+            raise ValueError(f'No sleeve cross sections between {lower} and the wrist')
+        profile = np.interp(stations, stations[measured], radii[measured])
+        arms.append((meters * (profile + .05*np.linalg.norm(axis))).tolist())
+    return dict(radius=float(meters*radius), arms=arms)
+
+
 def build_fabric(grid, normal_hint, outside, lining, support, *, fabric_pixels=None, lining_pixels=None,
                  cuff_reveal=None, joints=None):
     points = np.asarray(grid, dtype=float)

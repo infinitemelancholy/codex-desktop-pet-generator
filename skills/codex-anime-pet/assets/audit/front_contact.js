@@ -1,4 +1,4 @@
-() => {
+clearance => {
   const player = reviewPlayer, vrm = player.active.vrm, h = vrm.humanoid
   const bone = name => h.getNormalizedBoneNode(name)
   const chest = bone('chest') || bone('spine')
@@ -89,10 +89,59 @@
       return w.z>=-height*.025 ? delta : 0
     })
   }
+  // Project each sleeve section out of the chest in torso-local coordinates.
+  // Keep room for the lining behind the elbow. Each pass restores both link
+  // lengths, so a wide cuff cannot stretch the skeleton to reach a target.
+  function clearSleeve(side, shoulder, joint, end, upperLength, lowerLength) {
+    const {radius, arms: profiles} = clearance
+    const radii = profiles[side]
+    const inv = axes.copy(chest.matrixWorld).invert()
+    const origin = shoulder.clone().applyMatrix4(inv)
+    const elbow = joint.clone().add(shoulder).applyMatrix4(inv)
+    const wrist = end.clone().add(shoulder).applyMatrix4(inv)
+    const outward = Math.sign(origin.x)
+    const forearm = wrist.clone().sub(elbow).normalize()
+    const change = point.clone(), probe = point.clone()
+    for (let pass=0; pass<32; pass++) {
+      for (let i=0; i<radii.length; i++) {
+        const t = i/(radii.length-1)
+        probe.lerpVectors(elbow, wrist, t)
+        const behind = Math.max(.15*radius, radii[i]-.38*radius) - probe.z
+        if (behind>0) {
+          elbow.z += behind*(1-t)
+          wrist.z += behind*t
+          probe.lerpVectors(elbow, wrist, t)
+        }
+        const gap = radius + radii[i] - Math.hypot(probe.x, probe.z)
+        if (gap<=0) continue
+        // Slide along the near flank on the outside. Across the centreline
+        // preserve the gesture by sending the forearm forward instead.
+        const flank = Math.min(1, Math.max(0, outward*probe.x/(.9*radius)))
+        change.set(outward*flank, 0, Math.max(.08, 1-flank+probe.z/radius)).normalize()
+        const amount = gap/((1-t)**2 + t**2)
+        elbow.addScaledVector(change, (1-t)*amount)
+        wrist.addScaledVector(change, t*amount)
+      }
+      // A moving elbow can overtake the wrist during contact. Keep the bend
+      // on the source side before restoring length to avoid a sudden flip.
+      change.subVectors(wrist, elbow)
+      const shortfall = .75*lowerLength - change.dot(forearm)
+      if (shortfall>0) {
+        wrist.addScaledVector(forearm, shortfall)
+        change.subVectors(wrist, elbow)
+      }
+      change.multiplyScalar(.5*(1-lowerLength/change.length()))
+      wrist.sub(change)
+      elbow.add(change).sub(origin).setLength(upperLength).add(origin)
+    }
+    wrist.sub(elbow).setLength(lowerLength).add(elbow)
+    joint.copy(elbow.applyMatrix4(chest.matrixWorld)).sub(shoulder)
+    end.copy(wrist.applyMatrix4(chest.matrixWorld)).sub(shoulder)
+  }
   // Solve two rigid links in the plane transported from the source pose.
   // Spend reach on clearance first, reducing the lateral component if needed.
-  function apply(arm, advance){
-    if (advance<1e-6) return
+  function apply(arm, advance, side){
+    if (!clearance && advance<1e-6) return
     const [upper,lower,hand]=arm
     const u=position(upper), e=position(lower), w=position(hand)
     const saved=rotation(hand), a=e.distanceTo(u), b=w.distanceTo(e)
@@ -111,6 +160,7 @@
     const project=(a*a-b*b+length*length)/(2*length)
     const joint=axis.clone().multiplyScalar(project).addScaledVector(bend.normalize(), Math.sqrt(Math.max(0,a*a-project*project)))
     const end=axis.clone().multiplyScalar(length)
+    if (clearance) clearSleeve(side, u, joint, end, a, b)
     const rotate=(node,x,y)=>{
       const change=node.quaternion.clone().setFromUnitVectors(x.normalize(),y.normalize())
       node.quaternion.copy(rotation(node.parent).invert().multiply(change).multiply(rotation(node)))
@@ -174,7 +224,7 @@
     }
     facing.set(0,0,1).transformDirection(chest.matrixWorld)
     const saved=arms.map(chain=>chain.map(b=>b.quaternion.clone().normalize()))
-    arms.forEach((arm,side)=>apply(arm,distances[i][side]))
+    arms.forEach((arm,side)=>apply(arm,distances[i][side],side))
     arms.forEach(alignHand)
     if (checkCrossing) {
       const offsets = arms.map(crossing)

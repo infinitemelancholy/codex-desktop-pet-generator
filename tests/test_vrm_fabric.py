@@ -5,7 +5,27 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts'))
-from petgen.image_fabric import build_fabric
+from petgen.image_fabric import build_fabric, sleeve_clearance
+
+
+def test_front_panel_uses_each_sleeves_flare_and_excludes_the_hand():
+    rest = {'chest': np.array([10., 0., 0.])}
+    parts = [{'bones': ['chest']}]
+    regions = [{'positions': np.array([[7., 0., 4.], [12., 0., 0.]])}]
+    for side, width in [('left', 2.), ('right', 1.)]:
+        lower, wrist = side+'LowerArm', side+'Hand'
+        rest[lower], rest[wrist] = np.zeros(3), np.array([0., 10., 0.])
+        parts.extend([{'bones': [side+'UpperArm', lower]}, {'bones': [lower, wrist]}])
+        regions.extend([{'positions': np.array([[width, 2., 0.], [.25, 10., 0.]])},
+                        {'positions': np.array([[4., 10., 0.]])}])
+    assert sleeve_clearance(parts, regions, rest, .01) is None
+    parts[0]['sleeveClearance'] = True
+    fit = sleeve_clearance(parts, regions, rest, .01)
+    assert fit['radius'] == pytest.approx(.05)
+    left, right = fit['arms']
+    assert max(left) == pytest.approx(.025)
+    assert max(right) == pytest.approx(.015)
+    assert left[-1] == right[-1] == pytest.approx(.0075)
 
 
 def test_garment_and_lining_keep_independent_texels_after_packing():

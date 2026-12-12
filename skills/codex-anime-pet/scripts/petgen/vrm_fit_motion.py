@@ -914,14 +914,14 @@ def _contact_envelope(times, measured):
     return result
 
 
-def _front_fit(worker, outfit, action, bindings, motion):
+def _front_fit(worker, outfit, action, bindings, motion, clearance):
     script = (SKILL_ROOT / 'assets/audit/front_contact.js').read_text(encoding='utf-8')
     with _review_page(worker) as page:
         def prepare():
             page.evaluate(OPEN_PLAYER, outfit)
             started = page.evaluate(PREPARE, dict(action=action, motionURL='/'+motion['url'],
                                                   bindings=bindings, measureOnly=True))
-            info = page.evaluate(script)
+            info = page.evaluate(script, clearance)
             return started, info
 
         started, info = prepare()
@@ -951,6 +951,8 @@ def _front_fit(worker, outfit, action, bindings, motion):
                      sleeveContactSamples=[sum(row[s] > 0 for row in crossings) for s in (0, 1)],
                      sourceContactSamples=[sum(row[s] > 0 for row in measured) for s in (0, 1)],
                      maxRequestedClearanceMeters=list(map(max, zip(*measured))))
+        if clearance:
+            stats['sleeveFit'] = clearance
         return times, values, stats, clock, regular, authored
 
 
@@ -987,8 +989,10 @@ def fit_motion(library, revision, outfit, action, output, *, worker_dist=None, f
                 library_path = Path(temp)/'library'
                 frozen = build(library_path, [(outfit, base/model['url'])], [(action, action, source)], player)
                 worker, _ = verify(library_path, frozen['revision'])
+            extras = parse_glb(base/model['url'], 'VRMC_vrm').get('extras', {})
+            clearance = extras.get('petgenSleeveFit')
             times, values, stats, clock, regular_count, authored_count = _front_fit(
-                worker, outfit, action, bindings, motion)
+                worker, outfit, action, bindings, motion, clearance)
         else:
             if not (dist/'host.js').is_file():
                 raise ValueError('Build the offline authoring worker in assets/vrm-fit before fitting motion')

@@ -91,6 +91,66 @@ async () => {
     return volume(boxes[0].intersect(boxes[1])) / smaller
   }
 
+  // A visible palm can still emerge through a garment. Only test triangles
+  // owned by the torso, skipping skin blends at the armhole.
+  const torso = new Set(['hips','spine','chest','upperChest'].map(k=>rig.getRawBoneNode(k)))
+  const panels = []
+  for (const {mesh} of reviewMeshes) {
+    if (!mesh.isSkinnedMesh) continue
+    const {skinIndex, skinWeight} = mesh.geometry.attributes
+    const trunk = mesh.skeleton.bones.map(bone => torso.has(bone))
+    const onBody = new Uint8Array(skinIndex.count)
+    for (let i=0; i<onBody.length; i++) {
+      let weight = 0
+      for (let j=0; j<4; j++) {
+        if (trunk[skinIndex.getComponent(i,j)]) weight += skinWeight.getComponent(i,j)
+      }
+      onBody[i] = weight >= .9
+    }
+    const index = mesh.geometry.index.array, triangles = []
+    for (let k=0; k<index.length; k+=3) {
+      const a=index[k], b=index[k+1], c=index[k+2]
+      if (onBody[a] && onBody[b] && onBody[c]) triangles.push(a,b,c)
+    }
+    if (!triangles.length) continue
+    const vertices = []
+    const indices = [...new Set(triangles)]
+    for (const i of indices) vertices[i] = point.clone()
+    panels.push({mesh, indices, vertices, triangles})
+  }
+
+  const start = point.clone(), arm = point.clone()
+  const ab = point.clone(), ac = point.clone(), normal = point.clone()
+  const offset = point.clone(), cross = point.clone()
+  function pierced(panel, side) {
+    const {vertices, triangles} = panel
+    forearms[side].getWorldPosition(start)
+    hands[side].getWorldPosition(arm).sub(start)
+    // Two-sided segment/triangle test. Omit the elbow end where a sleeve
+    // can be sewn to the body. A tangential touch is not a crossing.
+    for (let i=0; i<triangles.length; i+=3) {
+      const a = vertices[triangles[i]]
+      ab.subVectors(vertices[triangles[i+1]], a)
+      ac.subVectors(vertices[triangles[i+2]], a)
+      normal.crossVectors(ab, ac)
+      const denom = normal.dot(arm)
+      if (denom === 0) continue
+      offset.subVectors(start, a)
+      const t = -normal.dot(offset)/denom
+      if (t<=.2 || t>=1) continue
+      cross.crossVectors(offset, arm)
+      const u = -ac.dot(cross)/denom, v = ab.dot(cross)/denom
+      if (u>=0 && v>=0 && u+v<=1) return true
+    }
+    return false
+  }
+  function sleeveCrossings() {
+    for (const {mesh, indices, vertices} of panels) {
+      for (const i of indices) mesh.getVertexPosition(i,vertices[i]).applyMatrix4(mesh.matrixWorld)
+    }
+    return sides.map((_,side)=>panels.some(panel=>pierced(panel,side)))
+  }
+
   const segments = sides.flatMap(side => ['UpperArm', 'LowerArm', 'UpperLeg', 'LowerLeg'].map(
     (bone, i) => [bone, ['LowerArm', 'Hand', 'LowerLeg', 'Foot'][i]]
       .map(key => rig.getNormalizedBoneNode(side+key))))
@@ -120,7 +180,7 @@ async () => {
         cuffs.value = false
         sleeves = [l/Math.max(1, fullL), r/Math.max(1, fullR)]
       }
-      return [left, right, leftMask, rightMask, edge, drift, footOverlap(), sleeves]
+      return [left, right, leftMask, rightMask, edge, drift, footOverlap(), sleeves, sleeveCrossings()]
     })
   }
   return [width, gl.drawingBufferHeight]

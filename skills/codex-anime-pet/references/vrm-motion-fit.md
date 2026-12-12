@@ -15,6 +15,14 @@ The normal command fits contact and selects a continuous arm trajectory. To reus
 
 Each `--fit` accepts one outfit, action and candidate file. The build checks both input hashes in the candidate against the current model and source clip. Other outfits use the shared source clip unless they have their own fit. The live player snapshot exposes `sourceMotionSha256` for that source and `motionSha256` for the file it actually loaded. Use the version from `vrm-build` with the normal activation and rollback commands.
 
+## Front panels and sleeves
+
+A visible hand can emerge through a stationary coat. For [registered front panels](vrm-image-model.md), the builder stores the outer radius about the chest and six widths along each forearm in the model's `petgenSleeveFit` extras. The fitter moves the two links around that volume in chest space. It keeps the elbow from passing the wrist during correction and restores both segment lengths. This assumes a front-facing gesture and open sides. Check reaches behind the back separately. A packed cutout with a shared hand and sleeve needs a separate pattern to use this option.
+
+The chat review reports `forearmCrossingFrames` for left and right, plus `firstForearmCrossingSeconds`. The check intersects the distal 80% of the elbow-to-wrist segment with triangles carried by the torso. It skips the blended seam at the elbow. Inspect hits from the front and the side, including round bodies and intentionally tucked arms. The segment test can miss shallow contact with the outside of a sleeve. Watch the full reach, return and idle loop before activation.
+
+The geometry review uses [Three.js skinned positions](https://github.com/mrdoob/three.js/blob/dev/src/objects/SkinnedMesh.js) and the two-sided triangle convention in [Ray](https://github.com/mrdoob/three.js/blob/dev/src/math/Ray.js) and [its tests](https://github.com/mrdoob/three.js/blob/dev/test/unit/src/math/Ray.tests.js). The clearance pass adapts the distance correction approach in the [cloth example](https://github.com/mrdoob/three.js/blob/r124/examples/webgl_animation_cloth.html). For an independent surface check, update the skinned geometry before each [BVH refit](https://github.com/gkjohnson/three-mesh-bvh/blob/master/example/skinnedMesh.js).
+
 ## Balance and timing in a frontal shot
 
 For video observations, `vrm-reference-motion --weight-shift` smooths joint directions within continuous shots. It estimates torso rotation and knee flexion and shifts the pelvis to reduce sliding at a supporting foot. The source timestamps stay fixed. Use `--broad-feet` to interpret sideways toe motion as a small turn on the floor. The chat workflow enables both. Check crossing legs and hands from several views, especially after an occlusion. A frontal image can hide depth changes.

@@ -154,7 +154,7 @@ def build(parts_file, output, rig_file=None):
     from .image_volume import build_layer_volume
     from .image_sections import build_sections
     from .image_drape import build_drape
-    from .image_fabric import build_fabric
+    from .image_fabric import build_fabric, sleeve_clearance
     from .image_hand import build_hand
     from .image_ownership import check_views
     from .image_registration import bake_side, fit_front, seat_accessory, seat_cuff
@@ -421,6 +421,9 @@ def build(parts_file, output, rig_file=None):
             low, high = points.min(axis=0), points.max(axis=0)
             boxes.append([((low+high)/2).tolist(), ((high-low)/2).tolist()])
         doc['extras'] = dict(petgenFootBoxes=boxes)
+    clearance = sleeve_clearance(source['parts'], regions, rest, meters)
+    if clearance:
+        doc.setdefault('extras', {})['petgenSleeveFit'] = clearance
     human = {key: dict(node=keys.index(key)) for key in PARENTS if key in rest}
     meta = dict(name=source.get('name', output.stem), version='1.0', authors=[source.get('author','Local user')],
                 licenseUrl='https://vrm.dev/licenses/1.0/', avatarPermission='onlyAuthor',
