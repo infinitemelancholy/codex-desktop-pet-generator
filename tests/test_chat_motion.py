@@ -55,6 +55,23 @@ class ChatMotionTest(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(left, axis=1), .7)
         np.testing.assert_allclose(np.linalg.norm(right, axis=1), .7)
 
+    def test_turned_shoe_corners_clear_during_a_short_approach(self):
+        names = ['hips'] + [s+b for s in ('left','right') for b in ('UpperLeg','LowerLeg','Foot')]
+        rig = dict(joint_names=names,
+                   joint_rest=np.array([[0,0,0]] + [[x,y,0] for x in (.08,-.08) for y in (0.,.3,.6)]),
+                   foot_boxes=np.array([[[0.,0.,0.],[.04,.05,.10]]]*2))
+        count = 17
+        worlds = np.tile(np.eye(3), (count, len(names), 1, 1))
+        turn = Rotation.from_euler('y', np.linspace(-.82, .82, count)).as_matrix()
+        worlds[:, [3,6]] = turn[:, None]
+        ankles = np.tile([[8., 100.], [-8., 100.]], (count, 1, 1))
+        _space_steps(worlds, rig, ankles, 100., np.ones((count,2)), 1/30, toe_out=False)
+        separation = .16 + ((worlds[:,1]-worlds[:,4]) @ [0,.6,0])[:,0]
+        corners = 2*(np.abs(turn[:,0]) @ [.04,.05,.10])
+        self.assertTrue(np.all(separation >= corners))
+        np.testing.assert_allclose(worlds[:,3], turn)
+        np.testing.assert_allclose(worlds[:,6], turn)
+
     def test_weight_transfer_follows_only_the_supporting_foot(self):
         feet = np.column_stack((np.linspace(0, .1, 31), np.linspace(.2, 0, 31)))
         contacts = np.column_stack((np.ones(31), np.zeros(31)))

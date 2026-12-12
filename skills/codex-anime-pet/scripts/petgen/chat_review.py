@@ -19,6 +19,8 @@ def inspect(base, video):
             crossings = [0, 0]
             first_crossing = None
             overlaps = 0
+            intersections = 0
+            first_intersection = None
             peak = 0.
             clipped = 0
             drift = 0.
@@ -29,7 +31,11 @@ def inspect(base, video):
                     times[-1] = video['terminalSampleSeconds']
                 rows = page.evaluate('q=>reviewHands(q)', dict(action=action, start=start, times=times))
                 for t, sample in zip(times, rows, strict=True):
-                    left, right, mask_l, mask_r, edge, delta, overlap, sleeves, pierced = sample
+                    left, right, mask_l, mask_r, edge, delta, overlap, hit, sleeves, pierced = sample
+                    if hit:
+                        intersections += 1
+                        if first_intersection is None:
+                            first_intersection = t
                     if any(pierced) and first_crossing is None:
                         first_crossing = t
                     if sleeves is not None:
@@ -42,10 +48,11 @@ def inspect(base, video):
                     drift = max(drift, delta)
                     overlaps += overlap > .2
                     peak = max(peak, overlap)
-                    if first is None and (edge or overlaps or any(missing) or any(small) or any(pierced) or drift > 1e-5):
+                    if first is None and (edge or hit or overlaps or any(missing) or any(small) or any(pierced) or drift > 1e-5):
                         first = t
             result[mode] = dict(samples=count, fps=fps, missingHands=missing, below20Percent=small,
                                 footOverlapFrames=overlaps, maxFootBoxOverlap=peak,
+                                footIntersectionFrames=intersections, firstFootIntersectionSeconds=first_intersection,
                                 edgeFrames=clipped, maxLimbLengthChange=drift, firstReviewSeconds=first,
                                 forearmCrossingFrames=crossings, firstForearmCrossingSeconds=first_crossing)
             if forearms:

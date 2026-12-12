@@ -59,17 +59,30 @@ async () => {
   const role = new Map()
   feet.forEach((node, side) => node.traverse(child => role.set(child, side)))
   const soles = feet.map(() => [])
+  const faces = feet.map(() => [])
   for (const {mesh} of reviewMeshes) {
     if (!mesh.isSkinnedMesh) continue
     const {skinIndex, skinWeight} = mesh.geometry.attributes
     const side = mesh.skeleton.bones.map(bone => role.get(bone))
-    for (const i of new Set(mesh.geometry.index.array)) {
+    const indices = mesh.geometry.index.array
+    const vertices = []
+    for (const i of new Set(indices)) {
       const weights = [0, 0]
       for (let j=0; j<4; j++) {
         const k = side[skinIndex.getComponent(i,j)]
         if (k !== undefined) weights[k] += skinWeight.getComponent(i,j)
       }
-      if (Math.max(...weights) >= .5) soles[weights[0] > weights[1] ? 0 : 1].push([mesh, i])
+      if (Math.max(...weights) < .5) continue
+      const owner = weights[0] > weights[1] ? 0 : 1
+      const position = feet[owner].position.clone()
+      vertices[i] = {owner, position}
+      soles[owner].push([mesh, i, position])
+    }
+    for (let i=0; i<indices.length; i+=3) {
+      const a = vertices[indices[i]], b = vertices[indices[i+1]], c = vertices[indices[i+2]]
+      if (a && a.owner === b?.owner && a.owner === c?.owner) {
+        faces[a.owner].push({points: [a.position,b.position,c.position], box: player.active.bounds.clone()})
+      }
     }
   }
   const boxes = feet.map(() => player.active.bounds.clone())
@@ -78,17 +91,36 @@ async () => {
     box.getSize(point)
     return point.x * point.y * point.z
   }
-  function footOverlap() {
+  // Test just the triangles in the shared volume. Checking edges in
+  // both directions catches a narrow toe passing through a broad sole.
+  function cuts(a, b) {
+    for (let i=0; i<3; i++) {
+      segment.subVectors(a[(i+1)%3], a[i])
+      if (pierces(a[i], segment, 0, b[0], b[1], b[2])) return true
+    }
+    return false
+  }
+  function footContact() {
     boxes.forEach((box, side) => {
       box.makeEmpty()
-      for (const [mesh, i] of soles[side]) {
-        mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld)
-        box.expandByPoint(point)
+      for (const [mesh, i, position] of soles[side]) {
+        mesh.getVertexPosition(i, position).applyMatrix4(mesh.matrixWorld)
+        box.expandByPoint(position)
       }
     })
     const smaller = Math.min(...boxes.map(volume))
     if (!smaller) throw new Error('Expected two modeled foot surfaces for the chat review')
-    return volume(boxes[0].intersect(boxes[1])) / smaller
+    const shared = boxes[0].intersect(boxes[1])
+    const ratio = volume(shared) / smaller
+    if (!ratio) return [0, false]
+    const [left, right] = faces.map(list => list.filter(
+      face => face.box.setFromPoints(face.points).intersectsBox(shared)))
+    for (const a of left) for (const b of right) {
+      if (a.box.intersectsBox(b.box) && (cuts(a.points,b.points) || cuts(b.points,a.points))) {
+        return [ratio, true]
+      }
+    }
+    return [ratio, false]
   }
 
   // A visible palm can still emerge through a garment. Only test triangles
@@ -119,28 +151,30 @@ async () => {
     panels.push({mesh, indices, vertices, triangles})
   }
 
-  const start = point.clone(), arm = point.clone()
+  const start = point.clone(), segment = point.clone()
   const ab = point.clone(), ac = point.clone(), normal = point.clone()
   const offset = point.clone(), cross = point.clone()
+  // Two-sided segment/triangle test. Exclude the endpoints and coplanar contact.
+  function pierces(origin, direction, from, a, b, c) {
+    ab.subVectors(b, a)
+    ac.subVectors(c, a)
+    normal.crossVectors(ab, ac)
+    const denom = normal.dot(direction)
+    if (denom === 0) return false
+    offset.subVectors(origin, a)
+    const t = -normal.dot(offset)/denom
+    if (t<=from || t>=1) return false
+    cross.crossVectors(offset, direction)
+    const u = -ac.dot(cross)/denom, v = ab.dot(cross)/denom
+    return u>=0 && v>=0 && u+v<=1
+  }
   function pierced(panel, side) {
     const {vertices, triangles} = panel
     forearms[side].getWorldPosition(start)
-    hands[side].getWorldPosition(arm).sub(start)
-    // Two-sided segment/triangle test. Omit the elbow end where a sleeve
-    // can be sewn to the body. A tangential touch is not a crossing.
+    hands[side].getWorldPosition(segment).sub(start)
+    // The sleeve can be sewn to the body at the elbow.
     for (let i=0; i<triangles.length; i+=3) {
-      const a = vertices[triangles[i]]
-      ab.subVectors(vertices[triangles[i+1]], a)
-      ac.subVectors(vertices[triangles[i+2]], a)
-      normal.crossVectors(ab, ac)
-      const denom = normal.dot(arm)
-      if (denom === 0) continue
-      offset.subVectors(start, a)
-      const t = -normal.dot(offset)/denom
-      if (t<=.2 || t>=1) continue
-      cross.crossVectors(offset, arm)
-      const u = -ac.dot(cross)/denom, v = ab.dot(cross)/denom
-      if (u>=0 && v>=0 && u+v<=1) return true
+      if (pierces(start, segment, .2, vertices[triangles[i]], vertices[triangles[i+1]], vertices[triangles[i+2]])) return true
     }
     return false
   }
@@ -180,7 +214,7 @@ async () => {
         cuffs.value = false
         sleeves = [l/Math.max(1, fullL), r/Math.max(1, fullR)]
       }
-      return [left, right, leftMask, rightMask, edge, drift, footOverlap(), sleeves, sleeveCrossings()]
+      return [left, right, leftMask, rightMask, edge, drift, ...footContact(), sleeves, sleeveCrossings()]
     })
   }
   return [width, gl.drawingBufferHeight]

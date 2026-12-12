@@ -27,7 +27,7 @@ def broad_foot_axes(world):
     return _axis('y', -outward) @ _axis('z', .15*outward - roll) @ world
 
 
-def _space_steps(worlds, rig, ankles, scale, contact, dt):
+def _space_steps(worlds, rig, ankles, scale, contact, dt, *, toe_out=True):
     """Keep adjacent shoes apart, passing in depth when the source actually crosses."""
     from scipy.ndimage import label, maximum_filter1d
 
@@ -38,11 +38,15 @@ def _space_steps(worlds, rig, ankles, scale, contact, dt):
     legs = sum(np.einsum('nsij,sj->nsi', worlds[:, a], rest[b]-rest[a])
                for a, b in [(upper, lower), (lower, feet)])
     # Project the two measured footprints after the final toe-out rotation.
-    axes = broad_foot_axes(worlds[:, feet].reshape(-1, 3, 3)).reshape(len(worlds), 2, 3, 3)
+    axes = worlds[:, feet]
+    if toe_out:
+        axes = broad_foot_axes(axes.reshape(-1, 3, 3)).reshape(axes.shape)
     centres, radii = rig['foot_boxes'].transpose(1, 0, 2)
     shoes = hips + legs + np.einsum('nsij,sj->nsi', axes, centres)
     gap = shoes[:, 0] - shoes[:, 1]
-    extent = np.sqrt(np.einsum('nsij,sj->nsi', axes**2, radii**2)).sum(axis=1)
+    # A corner of a turned shoe can project beyond the inscribed ellipsoid.
+    # Project the entire local box along each world axis.
+    extent = np.einsum('nsij,sj->nsi', np.abs(axes), radii).sum(axis=1)
     width, height, depth = extent.T
     near = np.clip((1.08-np.abs(gap[:, 1])/height)/.45, 0., 1.)
 
@@ -60,9 +64,15 @@ def _space_steps(worlds, rig, ankles, scale, contact, dt):
     np.maximum.at(reach, events, np.clip(1.-(np.maximum(gap[:, 0], 0.)/width)**2, 0., 1.))
     advance = gaussian_filter1d((order*np.sqrt(reach))[events], .082/dt, mode='nearest')
     passing = gaussian_filter1d(crossed.astype(float), .065/dt, mode='nearest').clip(0, .76)/.76
-    sideways = np.maximum(0., 1.04*width-gap[:, 0])*(1.-passing)
-    forward = advance*np.maximum(0., depth-np.sign(advance)*gap[:, 2])
+    sideways = np.maximum(0., 1.04*width-gap[:, 0])
+    forward = advance*np.maximum(0., 1.06*depth-np.sign(advance)*gap[:, 2])
     correction = np.column_stack((sideways, forward))*near[:, None]
+    # Anticipate a short approach before smoothing. A plain average can
+    # shrink the clearance exactly when the feet are closest.
+    spread = 2*round(.042/dt)+1
+    correction = (maximum_filter1d(correction.clip(min=0), spread, axis=0)
+                  - maximum_filter1d((-correction).clip(min=0), spread, axis=0))
+    correction[:, 0] *= 1.-passing
     correction = gaussian_filter1d(correction, .037/dt, axis=0, mode='nearest')
 
     # Leave more of the adjustment to the free foot. Rotate the whole bent

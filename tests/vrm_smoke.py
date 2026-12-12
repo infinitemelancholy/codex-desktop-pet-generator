@@ -105,6 +105,27 @@ def check_mini(base):
         }""")
 
 
+def check_foot_contact(base):
+    from petgen.vrm_part_review import OPEN_PLAYER, _review_page
+
+    with _review_page(base) as page:
+        page.evaluate(OPEN_PLAYER, 'test')
+        page.evaluate((CLI.parents[1]/'assets/audit/hand_visibility.js').read_text('utf-8'))
+        # Move a real skinned foot from clear ground into its neighbour.
+        samples = page.evaluate("""async () => {
+          const hip = reviewPlayer.active.vrm.humanoid.getNormalizedBoneNode('leftUpperLeg')
+          const contacts = []
+          for (let i=0; i<=32; i++) {
+            hip.rotation.z = -i/100
+            const [row] = await reviewHands({start:0, times:[0]})
+            contacts.push(row.slice(6,8))
+          }
+          return contacts
+        }""")
+        assert samples[0] == [0, False], samples[0]
+        assert any(0 < overlap < .2 and hit for overlap, hit in samples), samples
+
+
 def run(root):
     # The six labels give each rigid or articulated region its own visible pixels.
     owners = np.zeros((128, 128), np.uint8)
@@ -156,6 +177,7 @@ def run(root):
     release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip,
                   '--fit', 'test', 'wave', fitted)
     check_mini(Path(release['path']))
+    check_foot_contact(Path(release['path']))
     for layout, idle_count in [('codex', 7), ('work-pets', 6)]:
         card = pet('vrm-card', '--library', library, '--revision', release['revision'],
                    '--outfit', 'test', '--id', 'sample', '--name', 'Sample', '--description', 'Wave',
