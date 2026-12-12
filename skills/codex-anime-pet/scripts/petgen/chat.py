@@ -1,0 +1,128 @@
+"""Run the two-attachment chat workflow. Codex supplies intermediate art locally."""
+from collections import Counter
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import project, vrm_library
+from .project_lock import project_write_lock
+
+
+def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expressions=None,
+        proportions=None, actor=None, selection=None):
+    from .motion_reference import analyze_project_motion
+
+    image_id = project.sha256(image)
+    video_id = project.sha256(video)
+    key = image_id[:16] + '-' + video_id[:16]
+    root = Path(workspace or project.DATA_ROOT/'projects'/key).resolve()
+    if not (root/'project.json').exists():
+        project.create_project(root, name=Path(image).stem)
+    with project_write_lock(root):
+        _, doc = project.load_project(root)
+        for kind, digest in (('character', image_id), ('motion', video_id)):
+            if any(r['role'] == kind and r['origin'] in ('uploaded', 'linked') and r['sha256'] != digest
+                   for r in doc['references']):
+                raise ValueError('This workspace belongs to another pair of attachments')
+        art = project.import_reference(root, image, role='character')
+        clip = project.import_reference(root, video, role='motion')
+        context = dict(workspace=str(root), image=str(root/art['path']), video=str(root/clip['path']))
+        analysis = root/'motion'/video_id
+        result = analysis/'observations.json'
+        record = analysis/'analysis.json'
+        if not (record.is_file() and result.is_file() and
+                json.loads(record.read_bytes())['digest'] == project.sha256(result)):
+            analysis.mkdir(parents=True, exist_ok=True)
+            info = analyze_project_motion(root, clip['id'], result)
+            project.write_json(record, dict(digest=project.sha256(result), **info))
+        report = json.loads(result.read_bytes())
+        if report['sourceSha256'] != clip['sha256']:
+            raise ValueError('Motion observations belong to another video')
+        tracks = Counter(person['actorTrackId'] for row in report['frames'] for person in row['observations']
+                         if person.get('inferenceKind') == 'detected-person')
+        context.update(observations=str(result), tracks=dict(tracks), frames=report['frameCount'])
+        if not tracks:
+            raise ValueError('No tracked dancer in this video. Inspect the input and detection report')
+        settings = root/'chat.json'
+        saved = json.loads(settings.read_bytes()) if settings.is_file() else {}
+        body = body or saved.get('body', 'humanoid')
+        context['body'] = body
+        if saved.get('analysis') == project.sha256(result) and actor is None and selection is None:
+            actor = saved.get('actor')
+            if saved.get('selection'):
+                selection = root/'renders'/saved['revision']/'selection.json'
+        if sheet:
+            texture = project.import_reference(root, sheet, role='surface', origin='generated',
+                                               references=(art['id'],), receipt='chat-cutouts-v1')
+        else:
+            texture = next((entry for entry in doc['references']
+                            if entry['id'] == saved.get('sheet') and entry.get('references') == [art['id']]
+                            and body == saved.get('body', 'humanoid')), None)
+        if not texture:
+            template = 'chat-compact.md' if body == 'compact' else 'chat-sheet.md'
+            instruction = project.SKILL_ROOT/'references'/template
+            return dict(status='needs_artwork', prompt=instruction.read_text('utf8'), **context)
+        context['sheet'] = str(root/texture['path'])
+        if face is None and saved.get('sheet') == texture['id']:
+            face = saved.get('face')
+        context['face'] = face
+        if expressions:
+            paint = project.import_reference(root, expressions, role='surface', origin='generated',
+                                             references=(texture['id'],), receipt='chat-expressions-v1')
+        else:
+            paint = next((entry for entry in doc['references'] if entry['id'] == saved.get('paint')
+                          and entry.get('references') == [texture['id']]), None)
+        context['expressions'] = str(root/paint['path']) if paint else None
+        if proportions is None and saved.get('sheet') == texture['id'] and saved.get('body', 'humanoid') == body:
+            proportions = saved['proportions']
+        prefs = dict(sheet=texture['id'], proportions=proportions, body=body, face=face,
+                     paint=paint['id'] if paint else None)
+        if not actor and not selection and len(tracks) > 1:
+            project.write_json(settings, prefs)
+            return dict(status='needs_subject_review', **context)
+        mapping = json.loads(selection.read_bytes()) if selection else None
+        if selection and not isinstance(mapping, dict):
+            raise ValueError('Select the dancer using a source-frame to observation-index object')
+        receipt = render(root, result, context, proportions, actor, mapping)
+        project.write_json(settings, dict(**prefs, revision=receipt['revision'],
+                           analysis=receipt['motion']['observationSha256'], actor=actor, selection=mapping is not None))
+        return receipt
+
+
+def render(root, observations, context, proportions, actor, mapping):
+    from . import chat_review, image_model, sheet_model
+    from .vrm_reference_motion import build_motion
+    from .vrm_fit_motion import fit_motion
+    from .vrm_export import export_video
+
+    library = root/'library'
+    with TemporaryDirectory(dir=root) as tmp:
+        work = Path(tmp)
+        recipe, model = work/'parts.json', work/'outfit.vrm'
+        raw, fitted = work/'dance.vrma', work/'fitted.vrma'
+        if context['body'] == 'compact':
+            sheet_model.register_compact(context['sheet'], recipe, *(proportions or ()))
+        else:
+            sheet_model.register(context['sheet'], recipe, **dict(zip(('chin','hem','hair'), proportions or ())))
+        image_model.build(recipe, model)
+        motion = build_motion(observations, model, raw, actor_track_id=actor, selection=mapping,
+                              broad_feet=True, weight_shift=True)
+        models, actions = [('default', model)], [('dance','Dance',raw)]
+        stage = vrm_library.build(work/'source', models, actions)
+        fit = fit_motion(work/'source', stage['revision'], 'default', 'dance', fitted, front_contact=True)
+        release = vrm_library.build(library, models, actions, fits=[('default','dance',fitted)],
+                                    faces={'default': context['face']} if context['face'] else None,
+                                    expressions={'default': context['expressions']} if context['expressions'] else None)
+        revision = release['revision']
+        destination = root/'renders'/revision
+        destination.mkdir(parents=True, exist_ok=True)
+        recipe.replace(destination/'parts.json')
+        if mapping is not None:
+            project.write_json(destination/'selection.json', mapping)
+    video = export_video(library, revision, 'default', 'dance', destination/'dance.webm')
+    checks = chat_review.inspect(library/'releases'/revision, video)
+    receipt = dict(status='rendered', library=str(library), revision=revision, output=video, checks=checks,
+                   recipe=str(destination/'parts.json'), fitSha256=fit['fitSha256'],
+                   motion={k:v for k,v in motion.items() if k != 'output'}, **context)
+    project.write_json(destination/'render.json', receipt)
+    return receipt

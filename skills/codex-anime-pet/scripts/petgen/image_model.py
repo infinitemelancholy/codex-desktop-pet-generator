@@ -269,6 +269,11 @@ def build(parts_file, output, rig_file=None):
             opts['side_rgba'] = pixels(part['sidePng'])
         if 'sideOriginX' in part:
             opts['side_origin_x'] = part['sideOriginX']
+        if part.get('surface') == 'cutout':
+            from .sheet_model import volume as cutout_volume
+            regions.append(cutout_volume(rgba, part, figure_height))
+            observed.append(None)
+            continue
         if part.get('surface') == 'sweep':
             from .image_sweep import build_sweep
             regions.append(build_sweep(part['stations'], rgba, back))

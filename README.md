@@ -29,8 +29,24 @@ python "$skillSource/scripts/install_skill.py" --source "$skillSource"
 > 用这张图做一个三头身桌宠，保留长发和外套，待机时轻轻呼吸、眨眼。再用我附的视频给她做一段舞，跳完回到待机。
 
 - **角色与服装**　一张正面图即可起步。有侧面、背面或服装细节图时一并附上。想做多套服装，可以给每一套命名，并标明对应的图片。
-- **动作与声音**　附上单人动作视频或可访问的视频链接，指出要复刻的人物和片段。生成器按原片时序编排动作。导出时可选择保留原片声音。
+- **动作与声音**　附上单人动作视频或可访问的视频链接，指出要复刻的人物和片段。生成器按原片时序编排动作。聊天流程默认导出静音透明 WebM。需要保留原声时，分层项目可用 `render-video --audio-source`。
 - **预览与安装**　先在本地预览中切换角度、服装和动作，再将选定版本安装到已有的 Codex 桌宠浮窗。安装工具会保留回滚所需的上一版。浮窗里的音符按钮可选择舞蹈，播完后角色回到待机。
+
+### 从聊天里的图片和视频开始
+
+在装有本技能的 Windows 版 Codex 中，一起发送角色图和舞蹈视频即可。优先选全身清楚、遮挡少的单人镜头。动漫角色和照片默认制作成 Q 版 2.5D，头身连成一体的双臂双腿吉祥物使用短肢体流程。四足或无手臂角色仍需单独设计骨架。
+
+首次使用时，Codex 需要在已安装的技能目录准备动作识别模型、播放器和拟合工具。开发者也可在该目录运行以下命令。
+
+```powershell
+python scripts/setup_models.py --core --dwpose
+python scripts/pet.py vrm-setup
+python scripts/pet.py from-chat --image "character.png" --video "dance.mp4"
+```
+
+命令按两份输入的内容复用本机项目。遇到 `needs_artwork`，Codex 用图像工具制作透明部件图，检查服装、头发和面部位置，再带上部件图继续。遇到 `needs_subject_review`，Codex 核对镜头中的舞者。多人混拍时，用户可以指定跟随谁。单独运行命令行需自行提供这些中间结果。
+
+返回 `rendered` 后，打开 `output.path` 查看 1920×1080、60 帧/秒的透明视频。`checks` 包含待机和完整舞蹈的手掌遮挡、画面边缘和肢体长度检查。`needsReview` 为真时，从对应的 `firstReviewSeconds` 附近开始回看。还需检查换向、表情和脚步。生成过程不会覆盖当前桌宠。
 
 完整的角色制作流程见[技能使用说明](skills/codex-anime-pet/SKILL.md)，浮窗的运行条件、安装和恢复步骤见[桌面宿主指南](skills/codex-anime-pet/references/codex-target.md)。
 

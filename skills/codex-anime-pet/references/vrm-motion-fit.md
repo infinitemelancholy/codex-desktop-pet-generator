@@ -15,6 +15,12 @@ The normal command fits contact and selects a continuous arm trajectory. To reus
 
 Each `--fit` accepts one outfit, action and candidate file. The build checks both input hashes in the candidate against the current model and source clip. Other outfits use the shared source clip unless they have their own fit. The live player snapshot exposes `sourceMotionSha256` for that source and `motionSha256` for the file it actually loaded. Use the version from `vrm-build` with the normal activation and rollback commands.
 
+## Balance and timing in a frontal shot
+
+For video observations, `vrm-reference-motion --weight-shift` smooths joint directions within continuous shots. It estimates torso rotation and knee flexion and shifts the pelvis to reduce sliding at a supporting foot. The source timestamps stay fixed. Use `--broad-feet` to interpret sideways toe motion as a small turn on the floor. The chat workflow enables both. Check crossing legs and hands from several views, especially after an occlusion. A frontal image can hide depth changes.
+
+Design references include [Animated Drawings' joint mapping](https://github.com/facebookresearch/AnimatedDrawings/blob/main/animated_drawings/model/retargeter.py), [KalidoKit's hip solver](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcHips.ts) and [Deep Motion Editing's foot contact handling](https://github.com/DeepMotionEditing/deep-motion-editing/blob/master/retargeting/models/IK.py).
+
 ## When hands sink into the chest or sleeves
 
 Use `--front-contact` for an action with hands intended to pass in front of a clothed torso. This option uses the player stored in the selected revision and the original action, including when the revision already contains a fitted clip. It samples the skin along the chest's forward direction, eases toward the measured clearance, solves shoulder and elbow reach at fixed arm lengths and limits folded wrists. The solver works in the avatar's coordinate system through turns. It does not force one hand through the other during a crossing. It requires a skinned torso and two modeled hands.

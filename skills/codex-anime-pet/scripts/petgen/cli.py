@@ -16,6 +16,20 @@ PROJECT_WRITERS = {'import', 'prepare', 'attach', 'build', 'assemble', 'record-e
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest='command', required=True)
+    chat = commands.add_parser('from-chat', help='Build a chibi pet from the two conversation attachments')
+    chat.add_argument('--image', type=Path, required=True)
+    chat.add_argument('--video', type=Path, required=True)
+    chat.add_argument('--workspace', type=Path, help='Defaults to a private directory for this attachment pair')
+    chat.add_argument('--body', choices=('humanoid', 'compact'), help='Use compact for a single head and torso silhouette')
+    chat.add_argument('--sheet', type=Path, help='Reviewed cutouts produced by the image tool')
+    chat.add_argument('--expressions', type=Path, help='Reviewed three by two PNG expression sheet')
+    chat.add_argument('--face', type=float, nargs=9, metavar='PX',
+                      help='Eye centres, mouth centre, eye radii and mouth half width within the cropped face texture')
+    chat.add_argument('--proportions', type=float, nargs=3, metavar=('A', 'B', 'C'),
+                      help='Chin, hem, hair tip y or compact shoulder y, body base y, arm length. Fractions of height')
+    subject = chat.add_mutually_exclusive_group()
+    subject.add_argument('--actor-track-id')
+    subject.add_argument('--selection', type=Path, help='Reviewed per-frame subject selection')
     init = commands.add_parser('init', help='Create a private repository-external project')
     init.add_argument('--workspace', required=True, type=Path)
     init.add_argument('--style', default='chibi25d', choices=project.STYLES)
@@ -51,6 +65,11 @@ def parser():
     reference.add_argument('--observations', type=Path, required=True, help='JSON from analyze-motion')
     reference.add_argument('--model', type=Path, required=True, help='Rest skeleton from the character VRM')
     reference.add_argument('--output', type=Path, required=True)
+    reference.add_argument('--stabilize', action='store_true', help='Reduce jumps within a continuous shot')
+    reference.add_argument('--weight-shift', action='store_true',
+                           help='Stabilize frontal dance, recover support, shoulder turn and wrist follow-through')
+    reference.add_argument('--broad-feet', action='store_true', help='Fit projected toe-out on broad feet')
+    reference.add_argument('--score-threshold', type=float, default=.45)
     actor = reference.add_mutually_exclusive_group()
     actor.add_argument('--actor-track-id', help='Track ID of the selected dancer')
     actor.add_argument('--selection', type=Path, help='JSON object mapping source frame IDs to detection indices or null')
@@ -68,6 +87,9 @@ def parser():
         cmd.add_argument('--library', type=Path, required=True)
         if operation == 'vrm-build':
             cmd.add_argument('--model', nargs=2, action='append', required=True, metavar=('OUTFIT', 'FILE'))
+            cmd.add_argument('--face', nargs=10, action='append', default=[], metavar='VALUE',
+                             help='Outfit ID and nine texture coordinates as in from-chat --face')
+            cmd.add_argument('--expressions', nargs=2, action='append', default=[], metavar=('OUTFIT','PNG'))
             cmd.add_argument('--action', nargs=3, action='append', required=True, metavar=('ID', 'LABEL', 'FILE'))
             cmd.add_argument('--fit', nargs=3, action='append', default=[], metavar=('OUTFIT','ACTION','FILE'),
                              help='Optional VRMA fitted offline to this exact model and source action')
@@ -217,6 +239,11 @@ def parser():
 
 
 def dispatch(args):
+    if args.command == 'from-chat':
+        from .chat import run
+        return run(args.image, args.video, workspace=args.workspace, sheet=args.sheet,
+                   body=args.body, face=args.face, expressions=args.expressions, proportions=args.proportions,
+                   actor=args.actor_track_id, selection=args.selection)
     if args.command == 'vrm-setup':
         from .vrm_setup import setup
         return setup()
@@ -230,7 +257,9 @@ def dispatch(args):
             if args.selection and not isinstance(selection, dict):
                 raise ValueError('--selection requires a JSON object indexed by source frame ID')
             return build_motion(args.observations, args.model, args.output,
-                                actor_track_id=args.actor_track_id, selection=selection)
+                                actor_track_id=args.actor_track_id, selection=selection, stabilize=args.stabilize,
+                                weight_shift=args.weight_shift,
+                                broad_feet=args.broad_feet, score_threshold=args.score_threshold)
         if args.command == 'vrm-review-solid':
             from .vrm_solid_review import review
             return review(args.library, args.revision, args.outfit, args.action, args.times,
@@ -247,7 +276,9 @@ def dispatch(args):
             return retexture(args.input, args.material, args.texture, args.output)
         from . import vrm_library
         if args.command == 'vrm-build':
-            return vrm_library.build(args.library, args.model, args.action, fits=args.fit)
+            return vrm_library.build(args.library, args.model, args.action, fits=args.fit,
+                                     faces={name: list(map(float, values)) for name, *values in args.face},
+                                     expressions=dict(args.expressions))
         if args.command == 'vrm-preview':
             return vrm_library.preview(args.library, args.revision, args.port)
         if args.command == 'vrm-card':
