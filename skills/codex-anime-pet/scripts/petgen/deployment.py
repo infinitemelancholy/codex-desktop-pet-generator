@@ -1,8 +1,6 @@
 """Read-only browser preview, temporary native review, and explicit deployment."""
 import base64
 import copy
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
@@ -14,6 +12,7 @@ import uuid
 import webbrowser
 from tempfile import TemporaryDirectory
 
+from .local_preview import PreviewHandler, preview_server, _watch_status_io
 from .compilation import check_build
 from .export import export_codex
 from .host_binding import read_native_health
@@ -35,24 +34,6 @@ def _build(project, revision):
     if not report['resourceHashesPassed']:
         raise ValueError('Frozen build resources changed: '+', '.join(report['mismatches']))
     return root, document, target
-
-
-class PreviewHandler(SimpleHTTPRequestHandler):
-    def list_directory(self, path):
-        self.send_error(403, 'Directory listing disabled')
-
-    def end_headers(self):
-        self.send_header('Cache-Control', 'no-store')
-        super().end_headers()
-
-    def log_message(self, *_):
-        pass
-
-
-def preview_server(target, port=0, handler=PreviewHandler):
-    if type(port) is not int or not 0 <= port <= 65535:
-        raise ValueError('Preview port must be 0..65535')
-    return ThreadingHTTPServer(('127.0.0.1', port), partial(handler, directory=native(target, force=True)))
 
 
 def serve_preview(project, revision, port=0, *, open_browser=False):
@@ -240,19 +221,6 @@ def record_build_evidence(project, revision, gates, status, *, evidence=(), note
 def _read(path, default=None):
     path = Path(path)
     return json.loads(path.read_text('utf8')) if path.is_file() else copy.deepcopy(default)
-
-
-def _watch_status_io(operation, *args):
-    if os.name == 'nt':
-        for delay in (.02, .04, .08, .16, .20):
-            try:
-                return operation(*args)
-            except PermissionError as error:
-                # Windows readers and an atomic replacement can briefly block each other.
-                if getattr(error, 'winerror', None) not in (None, 5, 32, 33):
-                    raise
-                time.sleep(delay)
-    return operation(*args)
 
 
 def _read_watch_status(session):

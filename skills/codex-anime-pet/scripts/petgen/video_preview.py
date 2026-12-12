@@ -12,18 +12,16 @@ from threading import Event, Thread
 from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
-from .deployment import PreviewHandler, _build, preview_server
+from .deployment import _build
+from .local_preview import PreviewHandler, preview_server, _browser_path, _stop
 from .project import sha256
-from .webm_alpha import LOSSLESS_PLANE, VP9_OUTPUT, mux_lossless_alpha
+from .webm_alpha import ALPHA_VIDEO_FILTER as _ALPHA_VIDEO_FILTER, LOSSLESS_PLANE, VP9_OUTPUT, mux_lossless_alpha
 from .windows_paths import is_file, makedirs, native, read_text, replace, resolve
 
 FPS = 60
 _LOSSLESS_RGBA_OUTPUT = ('-pix_fmt', 'gbrap', '-strict', 'experimental', '-lossless', '1', '-colorspace', 'rgb')
 WIDTH, HEIGHT = 1920, 1080
 ALPHA_FRAME_SIZE = (456, 494)
-_ALPHA_VIDEO_FILTER = ('[0:v]split[color][alpha];[color]format=yuv420p[yuv];'
-                       '[alpha]alphaextract,split[mask][opacity];[yuv][mask]alphamerge[packed];'
-                       '[opacity]scale=in_range=pc:out_range=pc,format=yuv420p[plane]')
 
 _CAPTURE_SCRIPT = """
 <script>
@@ -67,34 +65,6 @@ _CAPTURE_SCRIPT = """
 })();
 </script>
 """
-
-
-def _browser_path(browser):
-    if browser is not None:
-        path = resolve(Path(browser).expanduser(), strict=True)
-        if not path.is_file():
-            raise ValueError('Browser must be a Chrome or Edge executable file')
-        return str(path)
-    for name in ('chrome', 'chromium', 'chromium-browser', 'google-chrome', 'msedge', 'microsoft-edge'):
-        if executable := shutil.which(name):
-            return executable
-    for variable in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
-        if base := os.environ.get(variable):
-            for relative in ('Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe'):
-                path = Path(base) / relative
-                if path.is_file():
-                    return str(path)
-    raise ValueError('Chrome or Edge is required. Pass --browser with its executable path.')
-
-
-def _stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=8)
 
 
 def _source_audio_clock(target, scene, outfit_scene, action_id, source_hash):

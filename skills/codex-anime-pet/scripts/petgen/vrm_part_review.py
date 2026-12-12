@@ -15,8 +15,8 @@ from urllib.request import ProxyHandler, build_opener
 
 from PIL import Image, ImageDraw
 
-from .deployment import PreviewHandler, preview_server
-from .video_preview import _browser_path, _stop
+from .local_preview import PreviewHandler, preview_server
+from .local_preview import _browser_path, _stop
 from .vrm_library import motion_for, parse_glb, verify
 
 

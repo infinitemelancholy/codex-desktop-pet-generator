@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 from uuid import uuid4
 
-from .deployment import _watch_status_io
+from .local_preview import _watch_status_io
 from .native_resources import NativeResources
 from .project import SKILL_ROOT, sha256, write_json
 from .runtime_bridge import _HOST_STATE, _native_transport, _single_target

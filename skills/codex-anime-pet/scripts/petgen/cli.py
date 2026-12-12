@@ -46,6 +46,13 @@ def parser():
     solid.add_argument('--solid-slots', type=int, nargs='+', required=True)
     solid.add_argument('--probe-slots', type=int, nargs='+', required=True)
     solid.add_argument('--output', type=Path)
+    reference = commands.add_parser('vrm-reference-motion', help='Convert reviewed video observations to VRM Animation')
+    reference.add_argument('--observations', type=Path, required=True, help='JSON from analyze-motion')
+    reference.add_argument('--model', type=Path, required=True, help='Rest skeleton from the character VRM')
+    reference.add_argument('--output', type=Path, required=True)
+    actor = reference.add_mutually_exclusive_group()
+    actor.add_argument('--actor-track-id', help='Track ID of the selected dancer')
+    actor.add_argument('--selection', type=Path, help='JSON object mapping source frame IDs to detection indices or null')
     for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
@@ -200,6 +207,13 @@ def dispatch(args):
         from .image_model import build
         return build(args.parts, args.output, args.rig)
     if args.command.startswith('vrm-'):
+        if args.command == 'vrm-reference-motion':
+            from .vrm_reference_motion import build_motion
+            selection = json.loads(args.selection.read_bytes()) if args.selection else None
+            if args.selection and not isinstance(selection, dict):
+                raise ValueError('--selection requires a JSON object indexed by source frame ID')
+            return build_motion(args.observations, args.model, args.output,
+                                actor_track_id=args.actor_track_id, selection=selection)
         if args.command == 'vrm-review-solid':
             from .vrm_solid_review import review
             return review(args.library, args.revision, args.outfit, args.action, args.times,

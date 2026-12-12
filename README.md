@@ -4,24 +4,16 @@
 
 作者 [@infinitemelancholy](https://github.com/infinitemelancholy)。
 
-## 先看鲸鱼娘
+## 在 Windows 上开始
 
-[![鲸鱼娘待机预览，点击进入互动展示](examples/quickstart/assets/showcase-poster.png)](https://infinitemelancholy.github.io/codex-desktop-pet-generator/examples/quickstart/showcase.html)
-
-[在线试玩，切换 16 个方向](https://infinitemelancholy.github.io/codex-desktop-pet-generator/examples/quickstart/showcase.html) · [播放 8 秒转身视频](examples/quickstart/assets/showcase-turn.mp4) · [示例素材与制作教程](examples/quickstart/README.md)
-
-鲸鱼娘是随项目提供的展示角色。下载源码后，用浏览器打开 `examples/quickstart/showcase.html`，就能在连续转身和 16 个固定方向之间切换。同一段待机会从当前时刻继续播放，方便对照正脸、侧影和背面的轮廓。这个查看器可离线使用。
-
-## 在 Windows 上运行示例
-
-准备 Python 3.12、支持 WebGL 2 的 Chrome 或 Edge，以及命令行可以找到的 `ffmpeg` 和 `ffprobe`。从本页 **Code → Download ZIP** 下载并解压源码，在含本 README 的目录打开 PowerShell，运行以下两条命令。
+准备 Python 3.12、支持 WebGL 2 的 Chrome 或 Edge，以及可在终端调用的 FFmpeg 和 FFprobe。VRM 播放器还需要 Node.js 22.12 或更高版本。解压源码，在本文件所在目录打开 PowerShell。
 
 ```powershell
 python skills/codex-anime-pet/scripts/setup_models.py --core
-python examples/quickstart/run.py --output "$env:LOCALAPPDATA/CodexPetGenerator/quickstart" --preview
 ```
 
-第一条命令安装图像和几何处理所需的依赖。第二条用附带的鲸鱼娘正面图和分层素材生成待机，导出 1080p60 的 `idle.mp4`，再打开浏览器预览。终端会列出这次运行的项目目录和视频路径。关闭预览服务时按 **Ctrl+C**。
+- 从一张角色图开始时，先在本机登记原画，再补全侧背面、被遮挡的部件和关节。图片转 VRM 仍需核对分层和骨位。[图片建模流程](skills/codex-anime-pet/references/vrm-image-model.md)
+- 已有绑定好的 VRM 1.0 模型时，可直接[构建本地角色库](#使用已有-vrm-角色和动作)。预览、桌面和视频共用播放器。
 
 ## 制作自己的桌宠
 
@@ -91,7 +83,7 @@ python $pet audit-appearance --project "<项目目录>" --revision "<构建版�
 ```powershell
 $skill = Resolve-Path 'skills/codex-anime-pet'
 $cli = Join-Path $skill 'scripts/pet.py'
-Push-Location (Join-Path $skill 'assets/vrm-player')
+Push-Location (Join-Path $skill "assets/vrm-player")
 npm ci
 npm run build
 Pop-Location
@@ -101,6 +93,8 @@ python $cli vrm-preview --library $library --revision $build.revision
 ```
 
 打开终端显示的本地预览地址。多套服装可以重复传入 `--model <服装ID> <文件>`。要更新发饰，用新模型重建，再激活刚才预览过的版本。桌面播放器使用同一份模型、动作和渲染代码，音符菜单可换装和点播。
+
+参考舞蹈先用 `analyze-motion` 导出带原片时间的关节观测，再运行 `vrm-reference-motion --observations <观测.json> --model <角色.vrm> --output <舞蹈.vrma>`，将生成的动作传给 `vrm-build`。多人同镜时用 `--actor-track-id` 指定舞者，跨镜头也可用 `--selection` 传入逐帧核对的舞者索引。命令返回实际观测和保持上一姿势的帧数。脚步是否对应原片，需要在播放器里对照角色与完整参考片段。能执行本地命令的其他 agent 也可调用同一入口，按 JSON 返回值取文件和版本号。
 
 ```powershell
 python $cli vrm-activate --library $library --revision $build.revision
@@ -131,4 +125,4 @@ Blender 和 VRM Add-on 用于离线编辑模型。运行 `blender --background -
 
 ## 许可与署名
 
-生成器源码和文档采用 [MIT 许可证](LICENSE)。鲸鱼娘由 **@infinitemelancholy** 创作，展示素材的使用范围见[示例说明](examples/quickstart/README.md)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。
+生成器源码和文档采用 [MIT 许可证](LICENSE)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。

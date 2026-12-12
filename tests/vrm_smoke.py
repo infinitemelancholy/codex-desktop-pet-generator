@@ -1,0 +1,75 @@
+"""Exercise the public image, motion, library and WebM CLI with generated test data."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from PIL import Image
+
+CLI = Path(__file__).resolve().parents[1] / 'skills/codex-anime-pet/scripts/pet.py'
+
+
+def pet(*args):
+    return json.loads(subprocess.check_output([sys.executable, CLI, *args]))
+
+
+def run(root):
+    # The six labels give each rigid or articulated region its own visible pixels.
+    owners = np.zeros((128, 128), np.uint8)
+    owners[8:44, 46:82] = 1
+    owners[44:85, 49:79] = 2
+    joints = dict(hips=[64, 81], chest=[64, 55], head=[64, 36])
+    chains = [['head'], ['hips', 'spine', 'chest']]
+    for side, sign in [('left', 1), ('right', -1)]:
+        arm = [side+bone for bone in ('UpperArm', 'LowerArm', 'Hand')]
+        leg = [side+bone for bone in ('UpperLeg', 'LowerLeg', 'Foot')]
+        joints.update(zip(arm, [[64+sign*x, 53] for x in (15, 31, 46)]))
+        joints.update(zip(leg, [[64+sign*8, y] for y in (81, 99, 116)]))
+        chains.extend([arm, leg])
+        start, stop = (79, 116) if sign == 1 else (12, 49)
+        owners[48:59, start:stop] = len(chains)-1
+        x = 64 + sign*8
+        owners[85:120, x-5:x+6] = len(chains)
+    Image.fromarray(owners).save(root/'owners.png')
+    rgba = np.zeros((128, 128, 4), np.uint8)
+    rgba[owners > 0] = [68, 152, 210, 255]
+    Image.fromarray(rgba).save(root/'front.png')
+    parts = [dict(id=chain[0], owner=i, bones=chain, centerDepth=0, thickness=.08)
+             for i, chain in enumerate(chains, 1)]
+    recipe = dict(imageSize=[128, 128], front='front.png', ownerMask='owners.png',
+                  joints=joints, parts=parts)
+    (root/'parts.json').write_text(json.dumps(recipe))
+    model, clip = root/'test.vrm', root/'test.vrma'
+    pet('image-model', '--parts', root/'parts.json', '--output', model)
+
+    frames = []
+    for i, y in enumerate((53, 38, 21, 38, 53)):
+        points = dict(nose=(64, 28), left_shoulder=(79, 53), right_shoulder=(49, 53),
+                      left_hip=(72, 81), right_hip=(56, 81), left_elbow=(95, 53), left_wrist=(110, y))
+        actor = dict(actorTrackId='solo', inferenceKind='detected-person',
+                     joints=[dict(name=k, x=x, y=y, score=1.) for k, (x, y) in points.items()])
+        frames.append(dict(width=128, height=128, shotId=0, sourceFrameId=str(i), index=i,
+                           ptsMs=2000+200*i, durationMs=200, observations=[actor], detectionState='detected'))
+    observations = root/'observations.json'
+    observations.write_text(json.dumps(dict(schema='petgen-motion-reference-v1', frames=frames)))
+    fit = pet('vrm-reference-motion', '--observations', observations, '--model', model, '--output', clip)
+    assert fit['observedFrames'] == 5 and 'leftLowerArm' in fit['animationChannels'], fit
+    library = root/'library'
+    release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip)
+    output = root/'wave.webm'
+    video = pet('vrm-export', '--library', library, '--revision', release['revision'], '--outfit', 'test',
+                '--action', 'wave', '--output', output, '--size', '256', '256', '--fps', '12')
+    assert video['frames'] == 12 and video['terminalSampleSeconds'] == 1., video
+    planes = subprocess.check_output(['ffmpeg', '-v', 'error', '-c:v', 'libvpx-vp9', '-i', output,
+                                      '-vf', 'alphaextract', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+    masks = np.frombuffer(planes, np.uint8).reshape(12, 256, 256) > 127
+    assert masks.any(axis=(1, 2)).all() and not masks.all(axis=(1, 2)).any()
+    assert np.any(masks[0] != masks[5]), 'No visible motion in the rendered alpha channel'
+    print(release['revision'], video['frames'], 'frames with moving silhouette')
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory() as folder:
+        run(Path(folder))

@@ -9,9 +9,11 @@ Create a consistent animated pet from the user's character pictures, keep privat
 
 ## Start or resume
 
-For a rigged VRM 1.0 model and a VRMA clip, build the player once in `assets/vrm-player` with `npm ci` and `npm run build`. Run `vrm-build` for a versioned local library. Pass its revision to `vrm-preview`, `vrm-window` (standalone Windows x64), or `vrm-export`. For the selected Codex pet, use `vrm-activate` and `vrm-native`. Check its menu for the loaded revision, outfit and model digest. Use `vrm-rollback` to restore the previous revision. Apply new artwork on the existing UV layout with `vrm-retexture` before rebuilding a release. These commands can be run by any local shell-capable agent.
+For a rigged VRM 1.0 model and a VRMA clip, build the player in `assets/vrm-player` with `npm ci` and `npm run build`. Run `vrm-build` for a versioned local library. Pass its revision to `vrm-preview`, `vrm-window` (standalone Windows x64), or `vrm-export`. For the selected Codex pet, use `vrm-activate` and `vrm-native`. Check its menu for the loaded revision, outfit and model digest. Use `vrm-rollback` to restore the previous revision. Apply new artwork on the existing UV layout with `vrm-retexture` before rebuilding a release. These commands can be run by any local shell-capable agent.
 
 For image-based VRM authoring, register the source views, review part ownership and place joints, then run `image-model`. Render the assembled outfit and isolated parts at the same action time with `vrm-review-parts`. [Image modeling](references/vrm-image-model.md) · [Part inspection](references/vrm-part-review.md)
+
+To use a dance video in the VRM player, run `analyze-motion` on the imported video reference. Pass its JSON to `vrm-reference-motion --observations <observations.json> --model <outfit.vrm> --output <dance.vrma>`. Specify the dancer with `--actor-track-id` or a reviewed `--selection` JSON object mapping source frame IDs to observation indices. A null or omitted selection holds the previous pose. Compare the bound character and the source clip at matching times, including missing observations and both feet.
 
 Start a new project in **Q版2.5D (`chibi25d`)** by default. Use **保留原比例 (`original`)** when requested. Persist the style and resume existing projects with their saved choice.
 

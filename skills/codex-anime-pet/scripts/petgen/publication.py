@@ -18,11 +18,6 @@ else:
 
 
 ROOT_FILES = frozenset({"README.md", "LICENSE", "NOTICE", ".gitignore", ".github/workflows/verify.yml"})
-SHOWCASE_FILES = frozenset("examples/quickstart/" + name for name in (
-    "README.md", "run.py", "showcase.html", "assets/front.png", "assets/front-owners.png",
-    "assets/eyelids.png", "assets/descriptor.json", "assets/showcase-angles.mp4",
-    "assets/showcase-turn.mp4", "assets/showcase-poster.png",
-))
 SOURCE_ROOTS = ("skills/codex-anime-pet/", "generic-runtime/", "tests/")
 SYNTHETIC_ROOT = "tests/fixtures/synthetic/"
 TEXT_SUFFIXES = frozenset({".py", ".js", ".cjs", ".mjs", ".json", ".yaml", ".yml", ".md", ".txt", ".html", ".css", ".vbs", ".toml"})
@@ -36,7 +31,7 @@ CHECKS = (
 
 
 def selected(relative: str) -> bool:
-    """Select source, tests, named showcase assets and synthetic fixtures."""
+    """Select source, tests and synthetic fixtures."""
     path = Path(relative)
     if any(part in {".git", "__pycache__", "node_modules", ".venv"} for part in path.parts):
         return False
@@ -44,7 +39,7 @@ def selected(relative: str) -> bool:
         return 'dist' not in path.parts and (path.suffix in {'.ts', '.json', '.md', '.html', '.css'} or path.name == '.gitignore')
     if relative.startswith("skills/codex-anime-pet/assets/webview2-host/"):
         return path.suffix.lower() in {'.cs', '.ps1', '.md'}
-    if relative in ROOT_FILES or relative in SHOWCASE_FILES:
+    if relative in ROOT_FILES:
         return True
     if relative.startswith(SYNTHETIC_ROOT):
         return path.suffix.lower() in TEXT_SUFFIXES | {".png", ".svg"}
@@ -97,7 +92,7 @@ def export_tree(source: Path, destination: Path, report_path: Path) -> dict:
         raise ValueError("Keep the audit report outside the exported tree")
     files, excluded, findings, scanned = [], 0, [], {}
     # Walk only allowlisted roots; private assets and Git objects are never read.
-    candidates = [source / name for name in ROOT_FILES | SHOWCASE_FILES if fs.is_file(source / name)]
+    candidates = [source / name for name in ROOT_FILES if fs.is_file(source / name)]
     for relative in SOURCE_ROOTS:
         root = source / relative
         if fs.is_dir(root):
@@ -124,8 +119,7 @@ def export_tree(source: Path, destination: Path, report_path: Path) -> dict:
         findings.append({"kind": "empty_allowlist"})
     report = {"version": 1, "passed": not findings, "copied": False, "files": files,
               "findings": findings, "excluded_within_source_roots": excluded,
-              "allowlist": {"roots": list(SOURCE_ROOTS), "synthetic": SYNTHETIC_ROOT, "root_files": sorted(ROOT_FILES),
-                            "showcase_files": sorted(SHOWCASE_FILES)}}
+              "allowlist": {"roots": list(SOURCE_ROOTS), "synthetic": SYNTHETIC_ROOT, "root_files": sorted(ROOT_FILES)}}
     if not findings:
         stage = destination.with_name("." + destination.name + "-" + uuid.uuid4().hex[:8])
         fs.makedirs(stage)

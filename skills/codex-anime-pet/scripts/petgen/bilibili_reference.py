@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .video_preview import _browser_path
+from .local_preview import _browser_path
 
 
 _PLAYER = 'https://player.bilibili.com/player.html'

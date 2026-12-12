@@ -4,10 +4,7 @@ Copyright (c) 2026 infinitemelancholy and contributors
 Project source is MIT licensed. The following external components are used by
 the implemented local processing paths and retain their upstream licenses.
 External source checkouts, dependencies and model weights stay in the local
-model cache. The selected Whale Maid artwork and rendered showcase in
-examples/quickstart are included with the permission of their author,
-@infinitemelancholy. The MIT license covers the generator software and
-documentation. See examples/quickstart/README.md for the showcase credits.
+model cache.
 
 Segmentation:
 - Meta SAM 2 source revision 2b90b9f5ceec907a1c18123530e92e794ad901a4 and

@@ -133,6 +133,23 @@ def arm_rest_transforms(rest):
     return target, rotations
 
 
+def fit_neck_height(points, fit):
+    """Move the head and compress the registered neck band, with a fixed collar."""
+    chin, collar, length = fit
+    y = points[:, 1]
+    span = collar - chin
+    t = np.clip((y - chin) / span, 0., 1.)
+    ratio = length / span
+    # Monotone cubic. Limiting the end slope keeps even a short band upright.
+    slope = min(1., 2.*ratio)
+    s = t*t*(3. - 2.*t)
+    interp = collar - length + length*s + span*slope*(t-s)
+    result = points.copy()
+    result[:, 1] = np.where(y <= chin, y + span-length, np.where(y >= collar, y, interp))
+    dy = np.where((y > chin) & (y < collar), slope + (ratio-slope)*6.*t*(1.-t), 1.)
+    return result, dy
+
+
 def build(parts_file, output, rig_file=None):
     from .image_volume import build_layer_volume
     from .image_sections import build_sections
@@ -200,9 +217,18 @@ def build(parts_file, output, rig_file=None):
     keys = list(rest)
     mesh = BinaryModel()
     doc = mesh.doc
-    target, rotations = arm_rest_transforms(rest)
+    bind_rest = rest
+    neck_fit = rig.get('neckFit')
+    if neck_fit is not None:
+        neck_fit = tuple(float(neck_fit[k]) for k in ('chinY','collarY','visiblePixels'))
+        chin, collar, length = neck_fit
+        if not (np.all(np.isfinite(neck_fit)) and 0 <= chin < collar <= height and 0 < length <= collar-chin):
+            raise ValueError('Register a chin above the collar and a positive visible neck length within that band')
+        fitted, _ = fit_neck_height(np.array(list(rest.values()), dtype=float), neck_fit)
+        bind_rest = dict(zip(keys, fitted, strict=True))
+    target, rotations = arm_rest_transforms(bind_rest)
     world = (np.array(list(target.values()))-origin)*units
-    rest_array = np.array(list(rest.values()))
+    rest_array = np.array(list(bind_rest.values()))
     target_array = np.array(list(target.values()))
     rotation_array = np.array(list(rotations.values()))
     for i, key in enumerate(keys):
@@ -243,6 +269,11 @@ def build(parts_file, output, rig_file=None):
             opts['side_rgba'] = pixels(part['sidePng'])
         if 'sideOriginX' in part:
             opts['side_origin_x'] = part['sideOriginX']
+        if part.get('surface') == 'sweep':
+            from .image_sweep import build_sweep
+            regions.append(build_sweep(part['stations'], rgba, back))
+            observed.append(None)
+            continue
         if part.get('surface') == 'hand':
             if len(part['bones']) != 2 or part['bones'][1] != part['handForm']['wrist']:
                 raise ValueError('Bind a hand form to its lower-arm and wrist bones')
@@ -321,10 +352,15 @@ def build(parts_file, output, rig_file=None):
             weights[:, 0] = 1. - mix
             weights[:, 1] = mix
             ids[weights == 0.] = 0
+        source_normals = region['normals']
+        if neck_fit is not None:
+            position, dy = fit_neck_height(position, neck_fit)
+            source_normals = source_normals.copy()
+            source_normals[:, 1] /= dy
         offsets = position[:,None,:]-rest_array[ids]
         bound = np.einsum('nwij,nwj->nwi',rotation_array[ids],offsets)+target_array[ids]
         positions = np.einsum('nw,nwi->ni',weights,bound)
-        normals = np.einsum('nw,nwij,nj->ni',weights,rotation_array[ids],region['normals'])
+        normals = np.einsum('nw,nwij,nj->ni',weights,rotation_array[ids],source_normals)
         normals /= np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1.e-10)
         a = dict(POSITION=mesh.accessor((positions-origin)*units,'VEC3',5126,'<f4',34962,True),
                  NORMAL=mesh.accessor(normals*[1.,-1.,1.], 'VEC3',5126,'<f4',34962),

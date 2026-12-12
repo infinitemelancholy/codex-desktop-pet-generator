@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .project import SKILL_ROOT, sha256
 from .project_lock import project_write_lock
-from .deployment import _watch_status_io
+from .local_preview import _watch_status_io
 
 ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}')
 REVISION = re.compile(r'vrm-[0-9a-f]{24}')
@@ -156,7 +156,7 @@ def select(library, revision=None):
 
 
 def preview(library, revision, port):
-    from .deployment import preview_server
+    from .local_preview import preview_server
     base, _ = verify(Path(library).resolve(), revision)
     with preview_server(base, port) as server:
         print(f'http://127.0.0.1:{server.server_port}/index.html?manifest=manifest.json', flush=True)
@@ -164,7 +164,7 @@ def preview(library, revision, port):
 
 
 def window(library, revision, outfit, size):
-    from .deployment import preview_server
+    from .local_preview import preview_server
     import subprocess
     import sys
     from threading import Thread

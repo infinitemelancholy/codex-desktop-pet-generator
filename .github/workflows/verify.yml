@@ -43,6 +43,5 @@ jobs:
           npm run build
       - name: Run player checks
         run: node --test --test-concurrency=1 tests/*.cjs
-      - name: Build and render the public sample
-        shell: pwsh
-        run: python examples/quickstart/run.py --output "$env:RUNNER_TEMP/pet-sample"
+      - name: Build and render a synthetic rig from registered layers
+        run: python tests/vrm_smoke.py

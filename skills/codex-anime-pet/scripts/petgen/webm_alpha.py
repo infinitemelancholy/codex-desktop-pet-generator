@@ -6,6 +6,10 @@ import subprocess
 
 from .windows_paths import native
 
+ALPHA_VIDEO_FILTER = ('[0:v]split[color][alpha];[color]format=yuv420p[yuv];'
+                       '[alpha]alphaextract,split[mask][opacity];[yuv][mask]alphamerge[packed];'
+                       '[opacity]scale=in_range=pc:out_range=pc,format=yuv420p[plane]')
+
 
 # Element IDs and Block layout in RFC 9559. The codec-defined addition 1
 # carries the VP9 alpha frame in the WebM produced by FFmpeg's libvpx wrapper.
