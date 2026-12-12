@@ -25,6 +25,10 @@ def check_mini(base):
             + '<form style="position:absolute;margin:0;top:0;left:100px">'
             + '<div data-avatar-overlay-material-variant="quick-chat" data-avatar-overlay-hit-region="notification-composer" style="height:40px;width:80px"></div></form>'
           window.bar = document.querySelector('form')
+          window.tray = document.createElement('div')
+          tray.dataset.avatarOverlaySize = 'notification-tray'
+          tray.style.cssText = 'position:absolute;top:52px;left:25px;width:160px;height:42px'
+          document.body.append(tray)
         }""")
         for name in ('action-picker', 'mini-companion', 'vrm-host'):
             source = (CLI.parents[1]/'assets/runtime'/(name+'.js')).read_text('utf8')
@@ -36,7 +40,7 @@ def check_mini(base):
           window.read = () => {
             session.pulse()
             return [document.querySelector('[data-petgen-companion]'), bar,
-              document.querySelector('[data-petgen-action-picker]')].map(e=>{
+              document.querySelector('[data-petgen-action-picker]'), tray].map(e=>{
                 const r = e.getBoundingClientRect()
                 return [r.x,r.y,r.width,r.height]
               })
@@ -47,7 +51,8 @@ def check_mini(base):
             page.command('Input.dispatchMouseEvent', dict(type=kind, x=x, y=y, button='left',
                          buttons=0 if kind=='mouseReleased' else 1, clickCount=1))
         moved = np.array(page.evaluate('read'))
-        np.testing.assert_allclose(moved-initial, [[50,50,0,0]]*3)
+        np.testing.assert_allclose(moved-initial, [[50,50,0,0]]*4)
+        assert moved[3,1] > moved[1,1]+moved[1,3]
         after = page.evaluate("""async () => {
           document.querySelector('[data-avatar-overlay-size]').style.setProperty('--codex-pet-width','192px')
           await new Promise(requestAnimationFrame)
@@ -56,9 +61,18 @@ def check_mini(base):
         assert after[0][2:] == [192, 208] and after[0][1] >= 0
         assert after[1][1] == after[0][1]+208 and after[2][2:] == [36,36]
         assert page.evaluate("""() => {
+          const previous = tray
+          tray = previous.cloneNode()
+          tray.style.translate = ''
+          tray.style.left = '0px'
+          bar.style.left = '0px'
+          tray.style.height = '65px'
+          previous.replaceWith(tray)
+          const [,b,,a] = read()
+          if (previous.style.translate || a[0]+a[2]/2 !== b[0]+b[2]/2 || a[1] <= b[1]) return false
           session.dispose()
           return document.querySelector('form') === bar && bar.getBoundingClientRect().top === 0
-            && !document.querySelector('[data-petgen-companion],[data-petgen-action-picker]')
+            && !tray.style.translate && !document.querySelector('[data-petgen-companion],[data-petgen-action-picker]')
         }""")
 
 

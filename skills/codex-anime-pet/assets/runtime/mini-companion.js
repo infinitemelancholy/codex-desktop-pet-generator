@@ -19,9 +19,47 @@
     const saved = [group.style.getPropertyValue('translate'),group.style.getPropertyPriority('translate')];
     const abort = new AbortController();
     let offsetX=0, offsetY=0, gesture=null, changed=false;
+    let position=config.placement;
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const matches = () => button.isConnected && bar.isConnected && group.contains(bar) &&
       !document.querySelector('[data-testid="avatar-mascot-button"]');
+    // The command/status tray is a sibling of quick chat. Keep its native
+    // controls and placement transforms intact as rows come and go.
+    let tray, prior, tx=0, ty=0;
+    function restoreTray() {
+      if (!tray) return;
+      if (prior[0]) tray.style.setProperty('translate',...prior);
+      else tray.style.removeProperty('translate');
+      tray=null;
+    }
+    function followTray(x, y, barHeight, left, top, right, bottom) {
+      const node=document.querySelector('[data-avatar-overlay-size="notification-tray"]');
+      if (node!==tray) {
+        restoreTray();
+        if (!node) return;
+        tray=node;
+        prior=[tray.style.getPropertyValue('translate'),tray.style.getPropertyPriority('translate')];
+        tx=ty=0;
+      }
+      if (!tray) return;
+      const r=tray.getBoundingClientRect();
+      if (!r.height) return;
+      const below=y+barHeight+9, above=y-height-r.height-9;
+      let dx=x-r.width/2, dy=below;
+      if (below+r.height>bottom-5) {
+        if (above>=top+5) dy=above;
+        else {
+          dx=x<(left+right)/2 ? x+width/2+9 : x-width/2-r.width-9;
+          dy=y-r.height;
+        }
+      }
+      const nextX=tx+clamp(dx,left+5,right-r.width-5)-r.left;
+      const nextY=ty+clamp(dy,top+5,bottom-r.height-5)-r.top;
+      if (Math.abs(nextX-tx)<.05 && Math.abs(nextY-ty)<.05) return;
+      tx=nextX;
+      ty=nextY;
+      tray.style.setProperty('translate',tx+'px '+ty+'px','important');
+    }
     function align() {
       if (!matches()) return;
       const nextWidth = parseFloat(measure?.style.getPropertyValue('--codex-pet-width')) || baseWidth;
@@ -39,12 +77,14 @@
       const right = Math.min(innerWidth, screen.availLeft + screen.availWidth - window.screenX);
       const bottom = Math.min(innerHeight, screen.availTop + screen.availHeight - window.screenY);
       const half = Math.max(width/2, rect.width/2);
-      const x = clamp(anchorX + offsetX, left+half+3, right-half-3);
-      const y = clamp(anchorY + offsetY, top+height+2, bottom-rect.height-4);
+      const x = clamp(position?.x ?? anchorX, left+half+3, right-half-3);
+      const y = clamp(position?.y ?? anchorY, top+height+2, bottom-rect.height-4);
+      position={x,y};
       offsetX=x-anchorX;
       offsetY=y-anchorY;
       const move=offsetX+'px '+offsetY+'px';
       if (group.style.translate!==move) group.style.setProperty('translate',move,'important');
+      followTray(x,y,rect.height,left,top,right,bottom);
       const bx=x-width/2+'px', by=y-height+'px';
       if (button.style.left!==bx || button.style.top!==by) {
         button.style.left=bx;
@@ -53,25 +93,17 @@
       }
     }
     align();
-    if (config.placement) {
-      const rect=bar.getBoundingClientRect();
-      offsetX+=config.placement.x-(rect.left+rect.width/2);
-      offsetY+=config.placement.y-rect.top;
-      align();
-    }
     const on=(el,type,fn)=>el.addEventListener(type,fn,{signal:abort.signal});
     on(button,'pointerdown',e=>{
       if (e.button!==0 || !e.isPrimary) return;
       e.preventDefault();
       button.setPointerCapture(e.pointerId);
-      gesture={id:e.pointerId,x:e.clientX,y:e.clientY,dx:offsetX,dy:offsetY};
+      gesture={id:e.pointerId,x:e.clientX,y:e.clientY,start:position};
       button.style.cursor='grabbing';
     });
     on(button,'pointermove',e=>{
       if (gesture?.id!==e.pointerId) return;
-      offsetX=gesture.dx+e.clientX-gesture.x;
-      offsetY=gesture.dy+e.clientY-gesture.y;
-      group.style.setProperty('translate',offsetX+'px '+offsetY+'px','important');
+      position={x:gesture.start.x+e.clientX-gesture.x,y:gesture.start.y+e.clientY-gesture.y};
       align();
       button.dispatchEvent(new Event('petgenmove'));
     });
@@ -91,6 +123,7 @@
       restoreHost(){
         abort.abort();
         resize.disconnect();
+        restoreTray();
         button.remove();
         if(saved[0])group.style.setProperty('translate',...saved);
         else group.style.removeProperty('translate');
