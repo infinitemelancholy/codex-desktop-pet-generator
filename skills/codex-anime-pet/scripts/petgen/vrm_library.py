@@ -163,7 +163,7 @@ def preview(library, revision, port):
         server.serve_forever()
 
 
-def window(library, revision, outfit, size, follow_mini=None):
+def window(library, revision, outfit, size):
     from .local_preview import preview_server
     import subprocess
     import sys
@@ -186,15 +186,10 @@ def window(library, revision, outfit, size, follow_mini=None):
         try:
             url = f'http://127.0.0.1:{server.server_port}/index.html?'+urlencode(params)
             entry = SKILL_ROOT/'assets/webview2-host/launch.ps1'
-            command = ['powershell.exe','-NoProfile','-STA','-File',str(entry),
-                       '-Url',url,'-Width',str(size[0]),'-Height',str(size[1])]
-            if follow_mini is None:
-                code = subprocess.run(command).returncode
-            else:
-                from .vrm_dock import launch
-                code = launch(command, follow_mini)
-            if code:
-                raise RuntimeError(f'The WebView2 host exited with code {code}')
+            result = subprocess.run(['powershell.exe','-NoProfile','-STA','-File',str(entry),
+                                     '-Url',url,'-Width',str(size[0]),'-Height',str(size[1])])
+            if result.returncode:
+                raise RuntimeError(f'The WebView2 host exited with code {result.returncode}')
         finally:
             server.shutdown()
             serving.join()

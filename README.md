@@ -118,7 +118,7 @@ python $cli vrm-window --library $library --revision $build.revision --outfit de
 python $cli vrm-export --library $library --revision $build.revision --outfit default --action dance --output dance.webm
 ```
 
-如果 Windows 迷你界面只显示输入栏，已配置本机桌宠连接的用户可在 `vrm-window` 后加 `--follow-mini`。它会把透明窗口放在输入栏上方，贴近屏幕上沿时改放下方。隐藏输入栏、恢复原生角色或关闭桌宠会结束本次跟随。窗口只读取输入栏的位置，不读取聊天内容。
+在「我的智能伙伴」选中本地卡片后，使用 `inspect-host` 确认当前伙伴。若只有迷你栏而没有原生角色按钮，`vrm-native` 会读取本机已选 ID，把模型放在原生对话和语音栏上方。拖动角色可移动整组控件，白底音符可点播动作、停止或换装。「自定义」控制模型宽度。切换到其他伙伴会解除该绑定。
 
 Blender 和 VRM Add-on 用于离线编辑模型。运行 `blender --background --python-exit-code 2 --python <技能目录>/scripts/blender_vrm.py -- input.vrm editable.blend` 可保存可编辑工程，交换输入输出格式可导出 VRM。直接导入 VRM、换贴图、播放和导出视频都可独立运行。
 

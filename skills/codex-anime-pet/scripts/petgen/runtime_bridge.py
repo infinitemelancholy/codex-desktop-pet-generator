@@ -21,11 +21,14 @@ from .windows_paths import is_file, native, read_text, resolve
 _HOST_STATE = """(() => {
     const button = document.querySelector('[data-testid="avatar-mascot-button"]');
     const sprite = button?.querySelector('[data-codex-pet-state]');
+    const bar = document.querySelector('[data-avatar-overlay-material-variant="quick-chat"][data-avatar-overlay-hit-region="notification-composer"]');
     return {hostId: sprite?.dataset.codexPetId ?? null, visible: !document.hidden,
+            barOnly: !button && Boolean(bar?.getClientRects().length),
             spriteVisible: Boolean(sprite && !sprite.hidden &&
                 getComputedStyle(sprite).visibility === 'visible' &&
                 getComputedStyle(sprite).display !== 'none'),
-            owner: globalThis.__petNativePlayer ? 'local-model' :
+            owner: globalThis.__petVrmSession ? 'vrm' :
+                globalThis.__petNativePlayer ? 'local-model' :
                 button?.querySelector('canvas') ? 'other-player' : 'native-sprite'};
 })()"""
 
@@ -60,6 +63,9 @@ def inspect_host(dependency_root, port=49305):
     transport = transport_module.attach(target, port)
     try:
         host = transport.evaluate(_HOST_STATE)
+        if host.get('barOnly'):
+            from .vrm_dock import selected_companion
+            host['hostId'] = selected_companion()
         if not host.get('hostId') or not host['visible']:
             raise RuntimeError("Show the Codex desktop pet before inspecting its host")
         return {**host, "targetId": target["id"], **transport.window_bounds(target["id"])}

@@ -15,6 +15,53 @@ def pet(*args):
     return json.loads(subprocess.check_output([sys.executable, CLI, *args]))
 
 
+def check_mini(base):
+    sys.path.insert(0, str(CLI.parent))
+    from petgen.vrm_part_review import _review_page
+
+    with _review_page(base) as page:
+        page.evaluate("""() => {
+          document.body.innerHTML = '<div data-avatar-overlay-size="mascot" style="--codex-pet-width:120px;width:var(--codex-pet-width)"></div>'
+            + '<form style="position:absolute;margin:0;top:0;left:100px">'
+            + '<div data-avatar-overlay-material-variant="quick-chat" data-avatar-overlay-hit-region="notification-composer" style="height:40px;width:80px"></div></form>'
+          window.bar = document.querySelector('form')
+        }""")
+        for name in ('action-picker', 'mini-companion', 'vrm-host'):
+            source = (CLI.parents[1]/'assets/runtime'/(name+'.js')).read_text('utf8')
+            page.command('Runtime.evaluate', {'expression': source})
+        page.evaluate("""async () => {
+          const manifestURL = new URL('/manifest.json', location.href).href
+          const manifest = await (await fetch(manifestURL)).json()
+          window.session = await mountVrmPet({miniBar:true}, {manifest,manifestURL,outfit:'test'}, null)
+          window.read = () => {
+            session.pulse()
+            return [document.querySelector('[data-petgen-companion]'), bar,
+              document.querySelector('[data-petgen-action-picker]')].map(e=>{
+                const r = e.getBoundingClientRect()
+                return [r.x,r.y,r.width,r.height]
+              })
+          }
+        }""")
+        initial = np.array(page.evaluate('read'))
+        for kind, x, y in [('mousePressed', 140, 42), ('mouseMoved', 190, 92), ('mouseReleased', 190, 92)]:
+            page.command('Input.dispatchMouseEvent', dict(type=kind, x=x, y=y, button='left',
+                         buttons=0 if kind=='mouseReleased' else 1, clickCount=1))
+        moved = np.array(page.evaluate('read'))
+        np.testing.assert_allclose(moved-initial, [[50,50,0,0]]*3)
+        after = page.evaluate("""async () => {
+          document.querySelector('[data-avatar-overlay-size]').style.setProperty('--codex-pet-width','192px')
+          await new Promise(requestAnimationFrame)
+          return read()
+        }""")
+        assert after[0][2:] == [192, 208] and after[0][1] >= 0
+        assert after[1][1] == after[0][1]+208 and after[2][2:] == [36,36]
+        assert page.evaluate("""() => {
+          session.dispose()
+          return document.querySelector('form') === bar && bar.getBoundingClientRect().top === 0
+            && !document.querySelector('[data-petgen-companion],[data-petgen-action-picker]')
+        }""")
+
+
 def run(root):
     # The six labels give each rigid or articulated region its own visible pixels.
     owners = np.zeros((128, 128), np.uint8)
@@ -65,6 +112,7 @@ def run(root):
     assert not any(name.startswith('right') for name in contact['bonesChanged']), contact
     release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip,
                   '--fit', 'test', 'wave', fitted)
+    check_mini(Path(release['path']))
     card = pet('vrm-card', '--library', library, '--revision', release['revision'],
                '--outfit', 'test', '--id', 'sample', '--name', 'Sample', '--description', 'Wave',
                '--output', root/'cards')

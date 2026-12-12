@@ -86,8 +86,6 @@ def parser():
         if operation == 'vrm-preview':
             cmd.add_argument('--port', type=int, default=0)
         if operation == 'vrm-window':
-            cmd.add_argument('--follow-mini', nargs='?', const=49305, type=int, metavar='PORT',
-                             help='Place the window next to a visible mini bar missing its mascot')
             cmd.add_argument('--revision', help='Defaults to the active revision at launch')
             cmd.add_argument('--outfit')
             cmd.add_argument('--size', nargs=2, type=int, metavar=('WIDTH','HEIGHT'), default=(240,280))
@@ -260,7 +258,7 @@ def dispatch(args):
             from .vrm_export import export_video
             return export_video(args.library,args.revision,args.outfit,args.action,args.output,*args.size,args.fps)
         if args.command == 'vrm-window':
-            return vrm_library.window(args.library, args.revision, args.outfit, args.size, args.follow_mini)
+            return vrm_library.window(args.library, args.revision, args.outfit, args.size)
         if args.command == 'vrm-native':
             from .vrm_native import watch
             return watch(args.library, args.host, args.outfit, args.size, args.port, args.stop_file)

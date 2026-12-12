@@ -15,17 +15,17 @@
     (overlay ? doc.body : anchor).append(host);
     const box = host.attachShadow({mode:'open'});
     box.innerHTML = `<style>
-      :host{font:13px/1.4 system-ui,sans-serif;color:#f8f8fa}
+      :host{font:13px/1.4 system-ui,sans-serif;color:#151515}
       *{box-sizing:border-box}button,input{font:inherit}button{border:0;cursor:pointer;color:inherit}
-      #open{display:grid;place-items:center;border-radius:20px;background:#242428;border:1px solid #55545b;
-        color:white;width:33px;height:32px;box-shadow:0 2px 8px #0003;line-height:1;font-size:17px}
-      #open:hover,#open[aria-expanded=true]{background:#414045}button:focus-visible,input:focus-visible{outline:2px solid #9ec8ff;outline-offset:1px}
-      #panel{position:fixed;width:min(208px,calc(100vw - 8px));z-index:2147483001;border:1px solid #55545b;
-        border-radius:13px;background:#212125;padding:7px;box-shadow:0 5px 18px #0005;color:#fafafa}
-      input{width:100%;border:1px solid #5d5c62;color:#fafafa;background:#303035;border-radius:7px;padding:6px 8px}
-      #items{max-height:132px;overflow:auto;margin-top:4px}#items button{display:flex;gap:8px;align-items:center;width:100%;
-        text-align:left;background:transparent;padding:6px 7px;border-radius:6px}#items button:hover{background:#404046}
-      small{margin-left:auto;color:#cecdd2}#feedback,#selection{font-size:11px;color:#c6c5cb;margin:3px 5px 0}
+      #open{display:grid;place-items:center;border-radius:20px;background:#fff;border:1px solid #00000012;
+        color:#101010;width:36px;height:36px;box-shadow:0 3px 13px #0002;line-height:1;font-size:19px}
+      #open:hover,#open[aria-expanded=true]{background:#ededed}button:focus-visible,input:focus-visible{outline:2px solid #9ec8ff;outline-offset:1px}
+      #panel{position:fixed;width:min(208px,calc(100vw - 8px));z-index:2147483001;border:1px solid #0002;
+        border-radius:13px;background:#fff;padding:9px;box-shadow:0 6px 22px #0002;color:#141414}
+      input{width:100%;border:1px solid #ddd;color:inherit;background:#f7f7f7;border-radius:7px;padding:6px 8px}
+      #items{max-height:194px;overflow:auto;margin-top:4px}#items button{display:flex;gap:8px;align-items:center;width:100%;
+        text-align:left;background:transparent;padding:6px 7px;border-radius:6px}#items button:hover{background:#f0f0f0}
+      small{margin-left:auto;color:#575757}#feedback,#selection{font-size:11px;color:#555;margin:3px 5px 0}
       #selection{white-space:pre-line}
       [hidden]{display:none!important}
     </style><button id="open" type="button" aria-label="动作点播" title="动作点播" aria-expanded="false" aria-controls="panel">♫</button>
@@ -56,9 +56,9 @@
       const bound = (overlay && doc.querySelector(quickChat) || anchor).getBoundingClientRect();
       const clamp = (x,size,max) => Math.max(4,Math.min(x,max-size-4));
       if (overlay) {
-        const left = bound.right+37<=win.innerWidth ? bound.right+3 : bound.left-36;
-        host.style.left = clamp(left,33,win.innerWidth)+'px';
-        host.style.top = clamp(bound.top+(bound.height-32)/2,32,win.innerHeight)+'px';
+        const left = bound.right+44<=win.innerWidth ? bound.right+5 : bound.left-41;
+        host.style.left = clamp(left,36,win.innerWidth)+'px';
+        host.style.top = clamp(bound.top+(bound.height-36)/2,36,win.innerHeight)+'px';
       }
       if (!panel.hidden) {
         const point=trigger.getBoundingClientRect(), height=panel.offsetHeight;
@@ -155,6 +155,7 @@
       if(!panel.hidden && !path.includes(host) && !path.includes(popup))
         close(!path.some(el=>el.closest?.(quickChat)));
     },true);
+    listen(anchor,'petgenmove',align);
     listen(win,'resize',scheduleAlign);
     listen(win,'scroll',scheduleAlign,true);
     listen(win,'message',event=>{
@@ -164,7 +165,7 @@
     const resize=new win.ResizeObserver(scheduleAlign);
     resize.observe(anchor);
     align();
-    return {open,refresh(){if(!panel.hidden)draw();else align();},destroy(){
+    return {open,align,refresh(){if(!panel.hidden)draw();else align();},destroy(){
       ++serial;close();abort.abort();resize.disconnect();win.cancelAnimationFrame(layoutFrame);host.remove();popup.remove();
     }};
   }
