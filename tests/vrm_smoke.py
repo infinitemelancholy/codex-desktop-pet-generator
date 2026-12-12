@@ -65,6 +65,19 @@ def run(root):
     assert not any(name.startswith('right') for name in contact['bonesChanged']), contact
     release = pet('vrm-build', '--library', library, '--model', 'test', model, '--action', 'wave', 'Wave', clip,
                   '--fit', 'test', 'wave', fitted)
+    card = pet('vrm-card', '--library', library, '--revision', release['revision'],
+               '--outfit', 'test', '--id', 'sample', '--name', 'Sample', '--description', 'Wave',
+               '--output', root/'cards')
+    package = Path(card['directory'])
+    metadata = json.loads((package/'pet.json').read_bytes())
+    assert metadata['spriteVersionNumber'] == 2
+    with Image.open(package/metadata['spritesheetPath']) as atlas:
+        assert atlas.size == (1536, 2288)
+        alpha = np.asarray(atlas.getchannel('A')).reshape(11, 208, 8, 192)
+        occupied = alpha.any(axis=(1, 3))
+        assert occupied.sum(axis=1).tolist() == [7, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]
+        assert not alpha[:, (0, -1), :, :].any() and not alpha[:, :, :, (0, -1)].any()
+        assert np.any(alpha[9, :, 0] != alpha[9, :, 2])
     output = root/'wave.webm'
     video = pet('vrm-export', '--library', library, '--revision', release['revision'], '--outfit', 'test',
                 '--action', 'wave', '--output', output, '--size', '256', '256', '--fps', '12')

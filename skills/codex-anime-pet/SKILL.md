@@ -289,7 +289,7 @@ or more explicit `--yaw` angles. This checks every frozen source exposure at
 those angles, including holds and the terminal key. The local report records
 the source clock, observed totals and a limited set of linked image witnesses.
 
-Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Use the existing Codex host; do not register pets or avatars, invoke cloud Pets lifecycle tools, or overwrite another host's identity.
+Read [codex-target.md](references/codex-target.md) before binding or installing. Keep **CharacterId** separate from **HostId**. Bind the selected visible host without changing its identity. Keep companion gallery packaging separate. When the user requests a local picker entry, follow the V2 card steps in the target reference. Do not use cloud Pets lifecycle tools.
 
 Use `inspect-host` to read the selected visible host. For pre-install native
 review, run `review-native --project <directory> --revision <revision> --host-id <host-id>`.

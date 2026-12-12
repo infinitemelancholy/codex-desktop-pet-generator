@@ -120,6 +120,17 @@ python $cli vrm-export --library $library --revision $build.revision --outfit de
 
 Blender 和 VRM Add-on 用于离线编辑模型。运行 `blender --background --python-exit-code 2 --python <技能目录>/scripts/blender_vrm.py -- input.vrm editable.blend` 可保存可编辑工程，交换输入输出格式可导出 VRM。直接导入 VRM、换贴图、播放和导出视频都可独立运行。
 
+### 在 Codex 的「我的智能伙伴」中显示
+
+桌面播放器和设置页的本地伙伴卡片可以单独使用。需要卡片时，选一套已确认的服装，运行以下命令。它会新建一个目录，已有同名伙伴会保留。
+
+```powershell
+$homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+python $cli vrm-card --library $library --revision $build.revision --outfit default --id my-pet --name '我的桌宠' --description '日常装' --output (Join-Path $homeDir 'pets')
+```
+
+打开「设置 → 迷你界面和智能伙伴」，刷新「我的智能伙伴」并选中卡片。卡片包含待机、跑动、挥手等标准动画和 16 个注视方向。要在桌面播放自定义舞蹈和换装，请用 `inspect-host` 读取选中后的实际 ID，再按[本机安装说明](skills/codex-anime-pet/references/codex-target.md)连接播放器。
+
 ## 许可与署名
 
 生成器源码和文档采用 [MIT 许可证](LICENSE)。外部组件及其上游许可证列在 [NOTICE](NOTICE)。

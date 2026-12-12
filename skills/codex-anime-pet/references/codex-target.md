@@ -4,7 +4,22 @@ Read this at host binding, preview deployment, install, or rollback time.
 
 ## Identity and authority
 
-CharacterId identifies the created character. HostId identifies the user's existing Codex desktop-pet host. Discover the actual target and preserve its identity; do not derive HostId from the character name, reuse a hardcoded character ID, create avatar/pet registrations, or invoke cloud Pets tools. If multiple existing hosts could be intended and context does not identify one, ask the user to select the target before installing.
+CharacterId identifies the created character. HostId identifies the user's existing Codex desktop-pet host. Discover the actual target and preserve its identity; do not derive HostId from the character name, reuse a hardcoded character ID, create registrations during binding, or invoke cloud Pets tools. If multiple existing hosts could be intended and context does not identify one, ask the user to select the target before installing.
+
+## Local gallery card
+
+A player mounted on an existing host leaves the built-in companion visible in Settings.
+When a local companion entry is requested, render a reviewed outfit with
+`vrm-card --library <library> --revision <revision> --outfit <outfit> --id <slug> --name <name> --description <text> --output <staging-root>`.
+Inspect the generated PNG. The V2 layout is 8 columns and 11 rows, including the
+neutral gaze at (row 0, column 6) and the 16 clockwise directions in the last two rows.
+Copy the two files together into a new `<CODEX_HOME>/pets/<slug>` directory
+(default `~/.codex/pets/<slug>`). Keep existing entries intact. Refresh My companions,
+select the new card and use `inspect-host` to discover its actual host ID.
+The card plays standard states on its own. Switching outfits and playing custom
+dances use the separate local player bound to that selected host.
+
+## Visible player
 
 Use the CLI's supported local host adapter and exact `install --help` arguments. Preserve existing authorization across continuation turns. An install command's availability does not itself establish that the candidate passed visual review.
 

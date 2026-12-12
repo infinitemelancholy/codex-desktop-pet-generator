@@ -63,7 +63,7 @@ def parser():
     fitting = fit_motion.add_mutually_exclusive_group()
     fitting.add_argument('--front-contact', action='store_true', help='Fit hands against the chest-facing body surface')
     fitting.add_argument('--first-pass', type=Path, help='Reuse an existing contact fit for this exact model and source motion')
-    for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
+    for operation in ('vrm-build', 'vrm-preview', 'vrm-window', 'vrm-card', 'vrm-export', 'vrm-activate', 'vrm-rollback', 'vrm-native'):
         cmd = commands.add_parser(operation, help='Manage a local VRM 1.0 character library')
         cmd.add_argument('--library', type=Path, required=True)
         if operation == 'vrm-build':
@@ -71,7 +71,11 @@ def parser():
             cmd.add_argument('--action', nargs=3, action='append', required=True, metavar=('ID', 'LABEL', 'FILE'))
             cmd.add_argument('--fit', nargs=3, action='append', default=[], metavar=('OUTFIT','ACTION','FILE'),
                              help='Optional VRMA fitted offline to this exact model and source action')
-        if operation in ('vrm-preview', 'vrm-export', 'vrm-activate'):
+        if operation == 'vrm-card':
+            for option in ('id', 'name', 'description', 'outfit'):
+                cmd.add_argument('--' + option, required=True)
+            cmd.add_argument('--output', type=Path, required=True, help='Parent directory for a new local companion')
+        if operation in ('vrm-preview', 'vrm-export', 'vrm-activate', 'vrm-card'):
             cmd.add_argument('--revision', required=True)
         if operation == 'vrm-export':
             cmd.add_argument('--outfit',required=True)
@@ -246,6 +250,10 @@ def dispatch(args):
             return vrm_library.build(args.library, args.model, args.action, fits=args.fit)
         if args.command == 'vrm-preview':
             return vrm_library.preview(args.library, args.revision, args.port)
+        if args.command == 'vrm-card':
+            from .vrm_card import build_card
+            return build_card(args.library, args.revision, args.outfit, args.output,
+                              args.id, args.name, args.description)
         if args.command == 'vrm-export':
             from .vrm_export import export_video
             return export_video(args.library,args.revision,args.outfit,args.action,args.output,*args.size,args.fps)
