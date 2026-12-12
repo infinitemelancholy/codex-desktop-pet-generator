@@ -11,8 +11,13 @@ CharacterId identifies the created character. HostId identifies the user's exist
 A player mounted on an existing host leaves the built-in companion visible in Settings.
 When a local companion entry is requested, render a reviewed outfit with
 `vrm-card --library <library> --revision <revision> --outfit <outfit> --id <slug> --name <name> --description <text> --output <staging-root>`.
-Inspect the generated PNG. The V2 layout is 8 columns and 11 rows, including the
-neutral gaze at (row 0, column 6) and the 16 clockwise directions in the last two rows.
+Inspect the generated PNG. Both V2 layouts have 8 columns, 11 rows and 16
+clockwise directions in the last two rows. Choose the target validator's convention.
+
+- The default `--layout codex` uses a separate neutral pose in row 0, column 6
+  for the local hatch-pet validator. Columns are zero-based.
+- `--layout work-pets` uses the first idle frame for neutral and leaves columns
+  6 and 7 transparent for the Work Pets validator. This only writes local files.
 Copy the two files together into a new `<CODEX_HOME>/pets/<slug>` directory
 (default `~/.codex/pets/<slug>`). Keep existing entries intact. Refresh My companions,
 select the new card and use `inspect-host` to discover its actual host ID.

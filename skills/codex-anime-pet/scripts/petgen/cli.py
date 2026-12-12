@@ -97,6 +97,8 @@ def parser():
             for option in ('id', 'name', 'description', 'outfit'):
                 cmd.add_argument('--' + option, required=True)
             cmd.add_argument('--output', type=Path, required=True, help='Parent directory for a new local companion')
+            cmd.add_argument('--layout', choices=('codex', 'work-pets'), default='codex',
+                             help='Use the local hatch-pet neutral slot or the six-cell Work Pets idle row')
         if operation in ('vrm-preview', 'vrm-export', 'vrm-activate', 'vrm-card'):
             cmd.add_argument('--revision', required=True)
         if operation == 'vrm-export':
@@ -284,7 +286,7 @@ def dispatch(args):
         if args.command == 'vrm-card':
             from .vrm_card import build_card
             return build_card(args.library, args.revision, args.outfit, args.output,
-                              args.id, args.name, args.description)
+                              args.id, args.name, args.description, layout=args.layout)
         if args.command == 'vrm-export':
             from .vrm_export import export_video
             return export_video(args.library,args.revision,args.outfit,args.action,args.output,*args.size,args.fps)

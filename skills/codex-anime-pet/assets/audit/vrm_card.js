@@ -1,6 +1,7 @@
-() => {
-  // V2 reserves the seventh idle slot for neutral gaze.
-  const counts = [7, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]
+layout => {
+  // The local hatch-pet format has a separate neutral slot. Work Pets
+  // reuses the first idle frame and requires the seventh slot to be empty.
+  const counts = [layout === 'codex' ? 7 : 6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]
   const width = 192, height = 208
   const atlas = document.createElement('canvas')
   atlas.width = 8 * width
