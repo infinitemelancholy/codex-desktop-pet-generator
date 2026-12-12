@@ -61,6 +61,36 @@ def _foreground_track(frames):
     return track, {row['sourceFrameId']: point[0] for row, point in zip(frames, path, strict=True)}
 
 
+def _previous_artwork(projects, image_id, body):
+    """Find a single consistent design for this exact image across completed dance projects."""
+    design = None
+    for settings in sorted(projects.glob(image_id[:16] + '-*/chat.json')):
+        folder = settings.parent
+        saved = json.loads(settings.read_bytes())
+        if 'revision' not in saved or (body and body != saved['body']):
+            continue
+        receipt = folder/'renders'/saved['revision']/'render.json'
+        if not receipt.is_file() or json.loads(receipt.read_bytes())['checks']['needsReview']:
+            continue
+        _, doc = project.load_project(folder)
+        refs = {r['id']: r for r in doc['references']}
+        sheet = refs[saved['sheet']]
+        if sheet['toolReceipt'] != 'chat-cutouts-v1' or len(sheet['references']) != 1:
+            continue
+        source = refs[sheet['references'][0]]
+        if source['role'] != 'character' or source['sha256'] != image_id:
+            continue
+        paint = refs[saved['paint']] if saved['paint'] else None
+        if paint and paint['references'] != [sheet['id']]:
+            continue
+        identity = dict(sheet=sheet['sha256'], paint=paint and paint['sha256'], body=saved['body'],
+                        face=saved['face'], proportions=saved['proportions'])
+        if design and design[0] != identity:
+            return None
+        design = identity, folder, folder/sheet['path'], paint and folder/paint['path']
+    return design
+
+
 def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expressions=None,
         proportions=None, actor=None, selection=None):
     from .motion_reference import analyze_project_motion
@@ -98,6 +128,15 @@ def run(image, video, *, workspace=None, sheet=None, body=None, face=None, expre
             raise ValueError('No tracked dancer in this video. Inspect the input and detection report')
         settings = root/'chat.json'
         saved = json.loads(settings.read_bytes()) if settings.is_file() else {}
+        if workspace is None and not saved and not sheet:
+            previous = _previous_artwork(root.parent, image_id, body)
+            if previous:
+                artwork, folder, sheet, paint = previous
+                body = artwork['body']
+                face = face if face is not None else artwork['face']
+                proportions = proportions if proportions is not None else artwork['proportions']
+                expressions = expressions or paint
+                context['artworkFrom'] = str(folder)
         body = body or saved.get('body', 'humanoid')
         context['body'] = body
         if saved.get('analysis') == project.sha256(result) and actor is None and selection is None:
